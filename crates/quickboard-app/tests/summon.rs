@@ -220,7 +220,7 @@ fn scope_chips_drill_into_an_environment_then_a_category_and_back() {
         .unwrap()
         .id
         .clone();
-    click(&mut rt, &format!("scope-env-{work}"));
+    click(&mut rt, "scope-env-Work");
     assert_eq!(rt.state.summon.scope_env.as_deref(), Some(work.as_str()));
     assert!(in_summon(&mut rt, |w| w.find("scope-back").is_some()));
     for cat in ["Clients", "Design", "Engineering", "Rituals"] {

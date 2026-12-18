@@ -1,7 +1,7 @@
 //! The Summon panel's view (SUM-05 to SUM-25): a 620 pt card pinned to the top of the
 //! transparent 700 × 540 window, 40 pt in, hugging its content up to 460 pt.
 //!
-//! Keys tests and agents use: `summon-card`, `summon-query`, `scope-all`, `scope-env-<id>`,
+//! Keys tests and agents use: `summon-card`, `summon-query`, `scope-all`, `scope-env-<name>`,
 //! `scope-back`, `scope-cat-<name>`, `section-label`, `summon-results`, `item-<id>`,
 //! `clip-<id>`, `recent-copies`, `summon-save`, `summon-footer`, `summon-flash`.
 
@@ -182,7 +182,8 @@ fn kbd(label: &str) -> El {
         .border(1.0, color(overlay::HAIRLINE))
         .child(
             text(label.to_owned())
-                .font(font(role::KBD))
+                // `<kbd>`: the monospace family.
+                .font(font(role::KBD).mono())
                 .color(color(c::MUTED)),
         );
     with_shadow(cap, shadow::KBD)
@@ -212,7 +213,7 @@ fn chips(s: &AppState, motion: Motion, reduced: bool) -> El {
                 let id = env.id.clone();
                 group = group.child(
                     chip(
-                        &format!("scope-env-{}", env.id),
+                        &format!("scope-env-{}", env.name),
                         &env.name,
                         false,
                         s,
@@ -821,6 +822,8 @@ fn footer(s: &AppState, motion: Motion) -> El {
         .items_center()
         .fill(color(t::FOOTER_FILL))
         .border_sides([1.0, 0.0, 0.0, 0.0], color(t::FOOTER_BORDER))
+        // CSS `border-t` takes its point of height.
+        .border_layout()
         .child(content)
 }
 

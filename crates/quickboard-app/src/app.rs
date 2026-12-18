@@ -31,9 +31,13 @@ pub fn build(launch: Launch) -> App<AppState> {
         min_size: Some(BOARD_MIN),
         setup: Some(setup),
         poll: Some(poll),
-        // Plus Jakarta Sans at its five weights, bundled (the theme crate's copy).
+        // Plus Jakarta Sans at its five weights, bundled (the theme crate's copy); the system
+        // monospace for key caps, as WebKit gave `<kbd>`.
         fonts: quickboard_theme::font::FONTS,
-        families: (quickboard_theme::font::FAMILY, "ui-monospace"),
+        families: (
+            quickboard_theme::font::FAMILY,
+            quickboard_theme::typography::MONO,
+        ),
         ..AppSpec::without_init(identity.name, BOARD_SIZE, board_view)
     };
     let mut app = App::new(spec)
