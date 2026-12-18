@@ -1,7 +1,9 @@
 //! Quickboard's native app shell on Rune (M2, spec #7): three windows (the board, the Summon
 //! panel, the Tray) over one [`quickboard_core::Core`], global shortcuts, the menu-bar icon, and
 //! the platform pieces core's traits need. Every line of Rune code in the project lives in this
-//! crate (ADR 0002). M3 brings the Summon panel ([`summon`]), M4 the Tray ([`tray`]); the other screens arrive in M5–M6.
+//! crate (ADR 0002). M3 brings the Summon panel ([`summon`]), M4 the Tray ([`tray`]), M5 the
+//! board ([`board`]) and the shared primitives ([`ui`]), M6 Settings, onboarding and the recovery
+//! screen ([`settings`], [`onboarding`], [`recovery`]); [`main_window`] layers them.
 //!
 //! - [`app::build`] makes the `rune::App`; `main` runs it, tests drive it headless.
 //! - [`core_link`] opens core off the UI thread and feeds its change events into [`state`].
@@ -9,6 +11,7 @@
 //! - [`identity`] is the dogfood identity (ADR 0003); [`import`] copies real data into it.
 
 pub mod app;
+pub mod board;
 pub mod core_link;
 pub mod demo;
 pub mod identity;
@@ -29,4 +32,5 @@ pub mod style;
 pub mod summon;
 pub mod thumbs;
 pub mod tray;
+pub mod ui;
 pub mod views;

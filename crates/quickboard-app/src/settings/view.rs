@@ -1,7 +1,8 @@
 //! The Settings page (SET-01 to SET-14) and its overlays: the recovery key dialog, the confirm
 //! dialog and toasts.
 //!
-//! Keys tests and agents use: `settings-scroll`, `profile-card`, `stat-items`, `stat-files`,
+//! Keys tests and agents use: `settings-scroll`, `settings-profile` (the profile card; the sidebar's is `profile-card`),
+//! `stat-items`, `stat-files`,
 //! `stat-confidential`, switches `confirm-delete`, `launch-at-login`, `reduce-motion`,
 //! `tactile-sounds`, `clipboard-history`, `lock-on-blur`; segmented `density-<v>` and
 //! `auto-hide-<seconds>`; `launch-env` (+ `launch-env-option-<name>`, `""` for All);
@@ -16,7 +17,7 @@ use quickboard_core::{Density, Kind};
 use quickboard_theme::color::{self as c, literal, overlay};
 use quickboard_theme::settings::{self as t, key_dialog as kd, text as tx_};
 use quickboard_theme::tint::TintName;
-use quickboard_theme::{radius, shadow, space, Icon};
+use quickboard_theme::{radius, shadow, Icon};
 use rune::{col, el, row, text, Anim, Beat, Cx, Easing, El, ScrollSpec, Sequence, Transition, Tx};
 
 use super::kit::{self, handler, Feel, Look, Site};
@@ -28,44 +29,6 @@ use crate::style::{color, font, icon, shadow as with_shadow};
 
 /// The recovery key row's key (the upgrade nudge scrolls to it).
 pub const RECOVERY_ROW: &str = "row-recovery-key";
-
-/// Settings in a stand-in shell (canvas, an empty sidebar card, the main card) at the board's
-/// geometry, until M5's shell mounts [`settings_page`] itself.
-pub fn settings_window(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let sidebar = with_shadow(
-        el().key("sidebar-placeholder")
-            .w(space::SIDEBAR_WIDTH)
-            .h_full()
-            .radius(radius::SHELL)
-            .fill(color(c::SIDEBAR))
-            .border(1.0, color(c::BORDER))
-            .border_layout(),
-        shadow::SHELL,
-    );
-    let main = with_shadow(
-        col()
-            .key("main-card")
-            .grow(1.0)
-            .h_full()
-            .min_w(0.0)
-            .radius(radius::SHELL)
-            .fill(color(c::BOARD))
-            .border(1.0, color(c::BORDER))
-            .border_layout()
-            .clip_rounded(radius::SHELL)
-            .child(settings_page(s, cx)),
-        shadow::SHELL,
-    );
-    row()
-        .key("board")
-        .w_full()
-        .h_full()
-        .padding(space::SHELL_PADDING)
-        .gap(space::SHELL_GAP)
-        .fill(color(c::CANVAS))
-        .child(sidebar)
-        .child(main)
-}
 
 /// The Settings page, scrolling, for the main card.
 pub fn settings_page(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -241,7 +204,7 @@ impl View<'_> {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Local on this Mac".into());
         let card = row()
-            .key("profile-card")
+            .key("settings-profile")
             .role("button")
             .label(format!("Profile: {name}. Edit"))
             .mt(t::PROFILE_TOP)
@@ -277,7 +240,7 @@ impl View<'_> {
                     ),
             )
             .child(text("Edit").font(font(tx_::BUTTON)).color(color(c::MUTED)))
-            .on_press(|s: &mut AppState| s.settings_ui.profile_editor_requested = true);
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.open_profile(tx));
         kit::pressable(
             with_shadow(card, shadow::SM),
             "SET-01",

@@ -1,0 +1,1 @@
+[{"t":0.05,"key":"covers-ready","wait_s":20},{"t":0.3,"type":"click","key":"nav-favorites"},{"t":1.0,"type":"click","x":500,"y":200},{"t":2.5,"type":"click","key":"detail-close"}]

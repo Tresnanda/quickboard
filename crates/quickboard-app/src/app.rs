@@ -46,6 +46,15 @@ pub fn build(launch: Launch) -> App<AppState> {
     let mut app = App::new(spec)
         // Closing the board hides it; the menu-bar icon and the panels keep the app running.
         .keep_running()
+        // The board draws under a transparent titlebar, with the traffic lights where the Tauri
+        // app put them; only `.window_drag()` strips move the window (M5).
+        .chrome(rune::Chrome {
+            full_size_content: true,
+            traffic_lights: Some(quickboard_theme::board::shell::TRAFFIC_LIGHTS),
+            drag_regions: true,
+        })
+        .on_key_capture(board_key)
+        .on_focus(board_focus)
         .app_id(identity.bundle_id)
         .global_shortcut_named(
             identity.summon_hotkey,
@@ -110,27 +119,44 @@ fn summon_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.summon_key(ev, tx)
 }
 
-/// The main window: M6's layers (recovery screen, else the board with onboarding and Settings'
-/// overlays), with the Tray's nudge and commit sheet over them (M4).
+/// The main window: [`crate::main_window::main_view`]'s layers, then the Tray's nudge and commit
+/// sheet (M4).
 fn main_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
     let main = crate::main_window::main_view(s, cx);
+    if matches!(s.boot, crate::state::Boot::Recovery(_)) {
+        return main;
+    }
     crate::tray::main_overlays(main, s, cx)
 }
 
-/// Every frame: expire Summon's footer message; run Settings', onboarding's and the recovery
-/// screen's timers; the Tray's timers.
+/// Every frame: expire Summon's footer message; Settings', onboarding's and the recovery
+/// screen's timers; the Tray's timers; the board's toasts, timers and pictures.
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let summon = s.summon_poll(now, tx);
     let m6 = s.m6_poll(now, tx);
     let tray = s.tray_poll(now, tx);
-    summon || m6 || tray
+    let board = s.board_poll(now, tx);
+    summon || m6 || tray || board
+}
+
+/// ⌘K and ⌘N anywhere in the board window, ahead of its fields.
+fn board_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    s.board_key(ev, tx)
+}
+
+/// The board window lost focus: hide a revealed Confidential value.
+fn board_focus(s: &mut AppState, focused: bool, _tx: &mut Tx) {
+    if !focused {
+        s.board_blurred();
+    }
 }
 
 /// Runs once before the first frame, in every mode (desktop and headless): start the thumbnail
 /// decoder and start opening core.
 fn setup(s: &mut AppState, waker: Waker) {
     s.tray_ui.thumbs.start(waker.clone());
-    s.thumbs.start(waker);
+    s.thumbs.start(waker.clone());
+    s.ui.covers.start(waker);
     if !s.core_started {
         s.core_started = true;
         crate::core_link::start(s.handle.clone(), Arc::clone(&s.launch));

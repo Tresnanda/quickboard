@@ -4,8 +4,7 @@
 //! `export_backup`, `create_recovery_key`, …); every call that can block runs on a Rune task and
 //! lands through `AppHandle::update`.
 //!
-//! [`view::settings_page`] is the page M5's shell mounts in its main card;
-//! [`view::settings_window`] wraps it in a placeholder shell until then.
+//! [`view::settings_page`] is the page M5's shell mounts in its main card, beside the sidebar.
 
 pub mod kit;
 pub mod updates;
@@ -145,8 +144,6 @@ pub struct SettingsUi {
     pub updater: Arc<dyn Updater>,
     /// The recovery key row is tinted until then (arriving from the upgrade nudge).
     pub highlight_until: Option<f64>,
-    /// The profile card was pressed: M5's profile editor opens from here.
-    pub profile_editor_requested: bool,
     /// The avatar's generated cover, cached per (tint, style).
     pub avatar: Option<(String, rune::Pixels)>,
 }
@@ -165,7 +162,6 @@ impl Default for SettingsUi {
             update: UpdateState::Idle,
             updater: Arc::new(StubUpdater),
             highlight_until: None,
-            profile_editor_requested: false,
             avatar: None,
         }
     }
@@ -203,7 +199,13 @@ impl AppState {
         tx.wake_after(std::time::Duration::from_secs_f64(timers_highlight()));
     }
 
-    fn toast(&mut self, text: impl Into<String>, icon: Option<Icon>, tone: Tone, tx: &mut Tx) {
+    fn settings_toast(
+        &mut self,
+        text: impl Into<String>,
+        icon: Option<Icon>,
+        tone: Tone,
+        tx: &mut Tx,
+    ) {
         self.settings_ui.push_toast(text, icon, tone);
         tx.request_poll();
     }
@@ -287,7 +289,7 @@ impl AppState {
         tx.save_file(options, |s: &mut AppState, result, tx| match result {
             Ok(Some(path)) => s.settings_export_to(path),
             Ok(None) => {}
-            Err(_) => s.toast(copy::SAVE_DIALOG_FAILED, None, Tone::Rose, tx),
+            Err(_) => s.settings_toast(copy::SAVE_DIALOG_FAILED, None, Tone::Rose, tx),
         });
     }
 
@@ -304,7 +306,7 @@ impl AppState {
             handle.update(move |s, tx| match written {
                 Ok(n) => {
                     s.backup_done(false, n, tx);
-                    s.toast(
+                    s.settings_toast(
                         format!("Exported {}", text_items(n)),
                         Some(Icon::Check),
                         Tone::Green,
@@ -313,7 +315,7 @@ impl AppState {
                 }
                 Err(_) => {
                     s.settings_ui.export.phase = Phase::Idle;
-                    s.toast(copy::EXPORTED_NONE, None, Tone::Rose, tx);
+                    s.settings_toast(copy::EXPORTED_NONE, None, Tone::Rose, tx);
                 }
             });
         });
@@ -348,7 +350,7 @@ impl AppState {
         tx.open_file(options, |s: &mut AppState, result, tx| match result {
             Ok(Some(path)) => s.settings_import_from(path),
             Ok(None) => {}
-            Err(_) => s.toast(copy::PICKER_FAILED, None, Tone::Rose, tx),
+            Err(_) => s.settings_toast(copy::PICKER_FAILED, None, Tone::Rose, tx),
         });
     }
 
@@ -367,7 +369,7 @@ impl AppState {
                     } else {
                         e
                     };
-                    s.toast(msg, None, Tone::Rose, tx);
+                    s.settings_toast(msg, None, Tone::Rose, tx);
                 }
                 Ok(p) if p.importable == 0 => {
                     let msg = if p.skipped > 0 {
@@ -383,7 +385,7 @@ impl AppState {
                     } else {
                         copy::NO_TEXT_ITEMS.into()
                     };
-                    s.toast(msg, None, Tone::Rose, tx);
+                    s.settings_toast(msg, None, Tone::Rose, tx);
                 }
                 Ok(p) => {
                     let mut message = format!("Import {}?", text_items(p.importable));
@@ -428,11 +430,11 @@ impl AppState {
                     if r.skipped > 0 {
                         parts.push(format!("{} not importable", r.skipped));
                     }
-                    s.toast(parts.join(" \u{b7} "), Some(Icon::Check), Tone::Green, tx);
+                    s.settings_toast(parts.join(" \u{b7} "), Some(Icon::Check), Tone::Green, tx);
                 }
                 Err(_) => {
                     s.settings_ui.import.phase = Phase::Idle;
-                    s.toast(copy::IMPORT_FAILED, None, Tone::Rose, tx);
+                    s.settings_toast(copy::IMPORT_FAILED, None, Tone::Rose, tx);
                 }
             });
         });
@@ -468,7 +470,7 @@ impl AppState {
             }
             handle.update(move |s, tx| {
                 s.settings_ui.clearing = false;
-                s.toast(copy::CLEARED, Some(Icon::Trash2), Tone::Rose, tx);
+                s.settings_toast(copy::CLEARED, Some(Icon::Trash2), Tone::Rose, tx);
             });
         });
         if spawned.is_err() {
@@ -525,7 +527,7 @@ impl AppState {
                         } else {
                             copy::KEY_FAILED
                         };
-                        s.toast(msg, None, Tone::Rose, tx);
+                        s.settings_toast(msg, None, Tone::Rose, tx);
                     }
                 }
             });
@@ -565,9 +567,9 @@ impl AppState {
                     Ok(status) => {
                         s.board.recovery = status;
                         s.settings_key_close();
-                        s.toast(copy::KEY_SAVED, Some(Icon::Check), Tone::Green, tx);
+                        s.settings_toast(copy::KEY_SAVED, Some(Icon::Check), Tone::Green, tx);
                     }
-                    Err(_) => s.toast(copy::KEY_RECORD_FAILED, None, Tone::Rose, tx),
+                    Err(_) => s.settings_toast(copy::KEY_RECORD_FAILED, None, Tone::Rose, tx),
                 }
             });
         });

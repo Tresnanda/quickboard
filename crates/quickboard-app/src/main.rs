@@ -38,6 +38,9 @@ fn main() -> ExitCode {
     };
     let mut launch = Launch::new(DOGFOOD, data, Platform::native());
     launch.demo_seed = !first_run;
+    if demo {
+        launch.demo_flags = quickboard_app::launch::DemoFlags::from_env();
+    }
     quickboard_app::app::build(launch).run();
     ExitCode::SUCCESS
 }

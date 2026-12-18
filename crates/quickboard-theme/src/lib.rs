@@ -12,6 +12,7 @@
 //! in `docs/design/tokens.md`. There is one theme, light. Sizes are logical
 //! points (CSS px on the old app), durations are seconds.
 
+pub mod board;
 pub mod color;
 pub mod density;
 pub mod effects;

@@ -1,0 +1,1 @@
+[{"t":0.05,"key":"covers-ready","wait_s":20},{"t":0.3,"type":"move","x":700,"y":580},{"t":1.0,"type":"move","key":"new-item"},{"t":1.6,"type":"down","key":"new-item"},{"t":1.75,"type":"up","key":"new-item"}]
