@@ -7,20 +7,17 @@
 //! 2. **Mesh.** Four colours sit at seeded points of the warped plane; each
 //!    pixel is their Gaussian-weighted blend (normalised), which gives 2–4
 //!    soft colour fields with no edges.
-//! 3. **Folds.** Two to four layered satin folds: curved ridges in the
-//!    warped plane, each a lit body that fades slowly on one side and stops
-//!    at a crisp edge on the other, with a thin glossy rim of near-white
-//!    along the edge and a faint crease shadow just past it. The bodies
-//!    blend towards a near-white highlight of the palette's family, and a
-//!    soft bloom of it sits on the broad fold's lit side.
+//! 3. **Folds.** One to three soft satin folds: curved ridges in the warped
+//!    plane with a crisp lit edge and a long soft falloff on the other side,
+//!    blended towards a pale highlight colour. No gloss rims, crease shadows
+//!    or bloom: a board full of covers stays calm (the owner's 2026-12-19
+//!    review chose these v1 folds over v2's layered, glossy ones).
 //! 4. **Grain.** Per-pixel monochrome noise (triangular, from an integer
 //!    hash) added before rounding: film grain that also dithers away any
 //!    8-bit banding.
 //!
 //! Only `+ - * /`, `sqrt` and the deterministic functions in `math` are used,
 //! so the bytes are the same on every platform.
-
-use std::sync::OnceLock;
 
 use super::math::{cos, exp, sin, Rng};
 use super::Rgb;
@@ -40,19 +37,6 @@ const STRETCH: f64 = 0.5;
 /// Grain strength: the half-width of the triangular noise, in 0..255 units.
 pub const GRAIN: f64 = 11.0;
 
-/// The most folds a cover has.
-const MAX_FOLDS: usize = 4;
-
-/// The glossy rim's half-width, as a share of the shorter side; never
-/// thinner than [`RIM_MIN_PX`] pixels.
-const RIM: f64 = 0.0045;
-const RIM_MIN_PX: f64 = 0.9;
-
-/// How far (share of the shorter side) the crease shadow sits past an
-/// edge, and how much it darkens there.
-const CREASE: f64 = 0.06;
-const CREASE_DEPTH: f64 = 0.045;
-
 struct Fold {
     angle_c: f64,
     angle_s: f64,
@@ -60,15 +44,10 @@ struct Fold {
     amp: f64,
     freq: f64,
     phase: f64,
-    /// Width of the crisp side (past the edge) and of the lit body.
+    /// Width of the lit (crisp) side and of the soft side.
     sharp: f64,
     soft: f64,
-    /// How far the body lifts towards the highlight.
     strength: f64,
-    /// How bright the rim along the edge is, at its brightest: it waxes
-    /// and wanes along the fold (`glint` frequency and phase).
-    gloss: f64,
-    glint: (f64, f64),
 }
 
 struct Params {
@@ -79,8 +58,6 @@ struct Params {
     points: [(f64, f64); 4],
     sigma2: [f64; 4],
     folds: Vec<Fold>,
-    /// Centre, squared radius and strength of the bloom.
-    bloom: (f64, f64, f64, f64),
 }
 
 fn params(seed: u64, aspect: f64) -> Params {
@@ -107,43 +84,39 @@ fn params(seed: u64, aspect: f64) -> Params {
         r.range(0.22, 0.30),
     ]
     .map(|s| s * s);
-    // One broad fold, a second across it, often thin ribbons layered on
-    // top: overlapping petals, like the references.
+    // One broad fold, often a second across it, sometimes a thin ribbon.
     let roll = r.unit();
     let n_folds = if roll < 0.3 {
+        1
+    } else if roll < 0.75 {
         2
-    } else if roll < 0.8 {
-        3
     } else {
-        MAX_FOLDS
+        3
     };
     let mut folds = Vec::new();
     for i in 0..n_folds {
         let side = if r.unit() < 0.5 { -1.0 } else { 1.0 };
-        let (turn, offset, sharp, soft, strength, gloss) = match i {
+        let (turn, offset, sharp, soft, strength) = match i {
             0 => (
                 r.range(-0.2, 0.2),
                 r.range(-0.12, 0.12),
-                r.range(0.014, 0.024),
-                r.range(0.2, 0.3),
-                r.range(0.8, 0.92),
-                r.range(0.5, 0.7),
+                r.range(0.035, 0.06),
+                r.range(0.16, 0.26),
+                r.range(0.62, 0.78),
             ),
             1 => (
                 r.range(0.25, 0.6) * side,
-                r.range(0.2, 0.4) * side,
-                r.range(0.012, 0.02),
+                r.range(0.22, 0.42) * side,
+                r.range(0.03, 0.05),
                 r.range(0.12, 0.2),
-                r.range(0.5, 0.66),
-                r.range(0.4, 0.6),
+                r.range(0.3, 0.45),
             ),
             _ => (
-                r.range(-0.5, 0.5),
-                r.range(-0.35, 0.35),
-                r.range(0.008, 0.014),
-                r.range(0.05, 0.1),
-                r.range(0.3, 0.45),
-                r.range(0.3, 0.45),
+                r.range(-0.45, 0.45),
+                r.range(-0.3, 0.3),
+                r.range(0.012, 0.02),
+                r.range(0.05, 0.09),
+                r.range(0.35, 0.5),
             ),
         };
         let fa = a + turn;
@@ -157,23 +130,10 @@ fn params(seed: u64, aspect: f64) -> Params {
             sharp,
             soft,
             strength,
-            gloss,
-            glint: (r.range(2.0, 4.0), r.range(0.0, 6.3)),
         });
     }
-    // The bloom: on the broad fold's ridge, a little into its lit body.
-    let f0 = &folds[0];
-    let (bu, bv) = (f0.offset - f0.soft * 0.4, r.range(-0.3, 0.3));
-    let radius = r.range(0.2, 0.3);
-    let bloom = (
-        bu * f0.angle_c - bv * f0.angle_s,
-        bu * f0.angle_s + bv * f0.angle_c,
-        radius * radius,
-        r.range(0.3, 0.45),
-    );
     Params {
         flip,
-        bloom,
         dir_c: cos(a),
         dir_s: sin(a),
         warp,
@@ -202,37 +162,8 @@ fn noise(x: u32, y: u32, seed: u32) -> f64 {
 /// so the error is far below a pixel and the grain hides it.
 const GRID: u32 = 4;
 
-/// Values carried per grid node: mesh RGB, then the fold distances, then
-/// each fold's rim brightness along it, then the bloom.
-const NODE: usize = 4 + 2 * MAX_FOLDS;
-const GLINT: usize = 3 + MAX_FOLDS;
-const BLOOM: usize = 3 + 2 * MAX_FOLDS;
-
-/// `exp(-x)` for `x` in `0..GAUSS_END`, tabulated: the per-pixel fold
-/// shapes need several a pixel, and a table lookup is far cheaper than
-/// [`exp`] (and as deterministic: it is built from it).
-const GAUSS_END: f64 = 36.0;
-const GAUSS_N: usize = 4096;
-
-fn gauss_table() -> &'static [f64] {
-    static T: OnceLock<Vec<f64>> = OnceLock::new();
-    T.get_or_init(|| {
-        (0..=GAUSS_N + 1)
-            .map(|i| exp(-(i as f64) * GAUSS_END / GAUSS_N as f64))
-            .collect()
-    })
-}
-
-/// `exp(-x)` for `x ≥ 0`, 0 from [`GAUSS_END`] on (linear between entries,
-/// relative error below 1e-5).
-fn gauss(t: &[f64], x: f64) -> f64 {
-    if x >= GAUSS_END {
-        return 0.0;
-    }
-    let f = x * (GAUSS_N as f64 / GAUSS_END);
-    let i = f as usize;
-    t[i] + (t[i + 1] - t[i]) * (f - i as f64)
-}
+/// Values carried per grid node: mesh RGB, then up to three fold distances.
+const NODE: usize = 6;
 
 /// The smooth fields at one point (pixel units, centre-relative `xx`, `yy`).
 fn node(p: &Params, fields: &[Rgb; 4], xx: f64, yy: f64) -> [f64; NODE] {
@@ -271,12 +202,7 @@ fn node(p: &Params, fields: &[Rgb; 4], xx: f64, yy: f64) -> [f64; NODE] {
         let fu = xx * f.angle_c + yy * f.angle_s;
         let fv = -xx * f.angle_s + yy * f.angle_c;
         out[3 + k] = fu + bend * 0.8 + f.amp * sin(f.freq * fv + f.phase) - f.offset;
-        let m = 0.5 + 0.5 * sin(f.glint.0 * fv + f.glint.1);
-        out[GLINT + k] = f.gloss * (0.1 + 0.9 * m * m);
     }
-    let (bx, by, br2, bs) = p.bloom;
-    let (dx, dy) = (xx - bx, yy - by);
-    out[BLOOM] = exp(-(dx * dx + dy * dy) / br2) * bs;
     out
 }
 
@@ -288,8 +214,6 @@ pub fn render(pal: &SilkPalette, w: u32, h: u32, seed: u64) -> Vec<u8> {
     let grain_seed = (seed ^ (seed >> 32)) as u32;
     let hi = pal.highlight;
     let (cx, cy) = (w as f64 * 0.5, h as f64 * 0.5);
-    let rim_w = RIM.max(RIM_MIN_PX / s);
-    let table = gauss_table();
 
     // The grid of smooth fields, one node every GRID pixels (and one past
     // the last pixel), at pixel centres.
@@ -327,27 +251,20 @@ pub fn render(pal: &SilkPalette, w: u32, h: u32, seed: u64) -> Vec<u8> {
                 v[k] = a[k] + (b[k] - a[k]) * tx;
             }
 
-            // Each fold: the lit body (d < 0) fades slowly, the crisp side
-            // (d ≥ 0) falls off fast; a thin rim glints along the edge and
-            // a faint crease shadow sits just past it.
-            let (mut lift, mut rim, mut shade) = (v[BLOOM], 0.0f64, 0.0f64);
+            // Each fold: the crisp side (d ≥ 0) falls off fast, the lit
+            // body (d < 0) fades slowly: a luminous band with one sharp
+            // edge, screened over the mesh.
+            let mut lift = 0.0f64;
             for (k, f) in p.folds.iter().enumerate() {
                 let d = v[3 + k];
                 let t = if d >= 0.0 { d / f.sharp } else { d / f.soft };
-                lift += (1.0 - lift) * gauss(table, t * t) * f.strength;
-                let e = d / rim_w;
-                rim += (1.0 - rim) * gauss(table, e * e) * v[GLINT + k];
-                if d > 0.0 {
-                    let c = d / CREASE - 1.0;
-                    shade += gauss(table, c * c * 4.0) * f.strength;
+                if t * t < 36.0 {
+                    lift += (1.0 - lift) * exp(-t * t) * f.strength;
                 }
             }
             let mut c = [v[0], v[1], v[2]];
-            let dim = 1.0 - CREASE_DEPTH * shade.min(1.0) * (1.0 - lift);
             for (ch, hv) in c.iter_mut().zip(hi) {
-                *ch *= dim;
                 *ch += (hv - *ch) * lift;
-                *ch += (255.0 - *ch) * rim;
             }
 
             // Grain: triangular, the same on all three channels.

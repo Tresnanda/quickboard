@@ -103,8 +103,9 @@ unless prefixed with `src-tauri/`.
   deleted with their owner.
 - **Generated cover** — what a Category, Environment or the avatar shows
   without a cover image: drawn on the CPU by `covers/` in one of two
-  **cover styles**, **Silk** (default: pastel mesh, satin folds, film
-  grain) or **Dither** (after the owner's `dither-shot` script: palette
+  **cover styles**, **Silk** (default: pastel mesh, one to three soft
+  satin folds, film grain; since 2026-12-19 the warm tints Sand, Amber and
+  Clay sweep orange to coral, not into yellow) or **Dither** (after the owner's `dither-shot` script: palette
   from one hue, 40-step ramp, glow, hash + Bayer dither; since 2026-12-19 its
   palette departs from the script: OKLab ramp, deeper tinted dark end,
   slight hue turn). A pure function

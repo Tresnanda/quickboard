@@ -62,7 +62,7 @@ fn different_seeds_give_different_bytes() {
 /// [`RENDERER_VERSION`] and update these.
 #[test]
 fn renders_are_pinned() {
-    assert_eq!(RENDERER_VERSION, 2);
+    assert_eq!(RENDERER_VERSION, 3);
     let silk = render(&spec(CoverStyle::Silk, seed_for("Work")));
     let dither = render(&spec(CoverStyle::Dither, seed_for("Work")));
     assert_eq!(
@@ -71,8 +71,109 @@ fn renders_are_pinned() {
     );
 }
 
-const SILK_FINGERPRINT: u64 = 15_768_985_920_153_864_004;
+const SILK_FINGERPRINT: u64 = 11_948_475_342_942_536_853;
 const DITHER_FINGERPRINT: u64 = 4_515_479_159_602_628_896;
+
+/// Silk v1 (from `2ceda9b` until `d35c204`): the fingerprints of each
+/// non-warm tint at the card size with its name's seed, at 160×160 (seed
+/// 42) and at 97×61 (seed 7), computed by v1's own code.
+const SILK_V1: [(Tint, [u64; 3]); 9] = [
+    (
+        Tint::Rose,
+        [
+            17_343_438_702_899_605_036,
+            8_688_279_930_574_454_118,
+            5_582_209_271_756_309_173,
+        ],
+    ),
+    (
+        Tint::Lilac,
+        [
+            4_591_325_621_884_519_961,
+            10_165_875_375_272_070_917,
+            9_102_577_753_318_108_202,
+        ],
+    ),
+    (
+        Tint::Violet,
+        [
+            17_832_258_635_398_499_761,
+            297_568_122_454_622_249,
+            9_639_216_751_800_624_739,
+        ],
+    ),
+    (
+        Tint::Slate,
+        [
+            73_131_615_914_397_519,
+            1_869_719_783_443_944_600,
+            14_220_220_694_016_934_351,
+        ],
+    ),
+    (
+        Tint::Sky,
+        [
+            10_069_000_050_358_179_574,
+            15_174_610_113_319_826_386,
+            10_058_471_164_796_866_977,
+        ],
+    ),
+    (
+        Tint::Mint,
+        [
+            4_026_286_166_084_619_367,
+            3_823_659_239_366_961_325,
+            15_543_598_575_342_143_338,
+        ],
+    ),
+    (
+        Tint::Sage,
+        [
+            6_750_561_222_008_302_079,
+            1_525_762_899_937_232_357,
+            10_924_916_064_233_059_144,
+        ],
+    ),
+    (
+        Tint::Stone,
+        [
+            1_483_214_291_936_465_753,
+            4_300_689_277_012_278_785,
+            14_478_459_384_422_383_852,
+        ],
+    ),
+    (
+        Tint::Graphite,
+        [
+            7_354_393_974_056_980_544,
+            8_542_436_635_383_843_576,
+            13_416_939_810_529_342_826,
+        ],
+    ),
+];
+
+/// Silk v3 is v1's renderer with v2's orange-to-coral warm tints (the
+/// owner's 2026-12-19 review): every other tint draws exactly as v1 did.
+#[test]
+fn silk_is_v1_outside_the_warm_tints() {
+    for (tint, want) in SILK_V1 {
+        let sizes = [
+            (CARD_2X.0, CARD_2X.1, seed_for(tint.name())),
+            (160, 160, 42),
+            (97, 61, 7),
+        ];
+        for ((width, height, seed), want) in sizes.into_iter().zip(want) {
+            let px = render(&CoverSpec {
+                style: CoverStyle::Silk,
+                source: CoverSource::Tint(tint),
+                width,
+                height,
+                seed,
+            });
+            assert_eq!(fingerprint(&px), want, "{tint:?} {width}x{height}");
+        }
+    }
+}
 
 #[test]
 fn silk_is_opaque_pastel_and_grainy_without_banding() {

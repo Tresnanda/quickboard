@@ -26,7 +26,7 @@ pub use silk::SilkPalette;
 pub type Rgb = [f64; 3];
 
 /// Bump when any spec's pixels change; cached covers are redrawn.
-pub const RENDERER_VERSION: u32 = 2;
+pub const RENDERER_VERSION: u32 = 3;
 
 /// The largest side [`render`] draws; larger requests are clamped.
 pub const MAX_SIDE: u32 = 4096;
@@ -245,12 +245,12 @@ impl SilkPalette {
         let s = (sat * 1.6).min(92.0);
         SilkPalette {
             fields: [
-                hsl_pct(at(0.05), s, 73.0),
-                hsl_pct(at(0.45), s * 0.95, 78.0),
-                hsl_pct(at(0.95), s, 80.0),
-                hsl_pct(at(0.7), s * 0.8, 89.0),
+                hsl_pct(at(0.05), s, 71.0),
+                hsl_pct(at(0.45), s * 0.95, 76.0),
+                hsl_pct(at(0.95), s, 78.0),
+                hsl_pct(at(0.7), s * 0.8, 87.0),
             ],
-            highlight: hsl_pct(at(0.55), s * 0.35, 98.5),
+            highlight: hsl_pct(at(0.55), s * 0.6, 97.0),
         }
     }
 }
