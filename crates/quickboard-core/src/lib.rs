@@ -33,6 +33,7 @@ pub mod platform;
 pub mod quarantine;
 pub mod recovery;
 mod seal;
+pub mod search;
 mod serde_util;
 pub mod staging;
 mod store;
