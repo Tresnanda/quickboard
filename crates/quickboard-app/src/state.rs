@@ -275,6 +275,7 @@ impl AppState {
             self.hide_summon();
         } else {
             self.show_summon(tx.activation_token().map(str::to_owned));
+            tx.request_poll();
         }
     }
 

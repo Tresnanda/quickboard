@@ -47,6 +47,16 @@ pub struct Flash {
     pub id: u64,
 }
 
+/// Where the card's entrance stands after an open ([`Summon::entrance`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entrance {
+    /// Opened; the window's reveal frame is still to come.
+    Due,
+    /// Remount on the next poll.
+    Armed,
+    Played,
+}
+
 /// The panel's own state; core data lives in [`crate::state::Board`].
 pub struct Summon {
     pub query: TextEdit,
@@ -57,8 +67,13 @@ pub struct Summon {
     pub scope_cat: Option<String>,
     pub flash: Option<Flash>,
     flashes: u64,
-    /// Bumped on every open: the card remounts and replays its entrance (SUM-06).
+    /// Bumped on every open, so matched flights (selection, scope pill) never glide across opens.
     pub generation: u64,
+    /// The card's key, bumped a frame after each open so the card remounts and its entrance plays
+    /// (SUM-06). Showing a hidden window is a settling commit that lands every animation, so the
+    /// remount waits for the frame after the reveal; until then the card draws transparent.
+    pub entrance: u64,
+    pub entrance_stage: Entrance,
     /// Hover selects only after a real pointer move since the last key (SUM-18).
     pub pointer_moved: bool,
     last_pointer: Option<(f32, f32)>,
@@ -78,6 +93,8 @@ impl Default for Summon {
             flash: None,
             flashes: 0,
             generation: 0,
+            entrance: 0,
+            entrance_stage: Entrance::Played,
             pointer_moved: false,
             last_pointer: None,
             busy: false,
@@ -98,6 +115,7 @@ impl Summon {
         self.last_pointer = None;
         self.busy = false;
         self.generation += 1;
+        self.entrance_stage = Entrance::Due;
     }
 
     pub fn query_text(&self) -> &str {
@@ -374,10 +392,24 @@ impl AppState {
     /// The app's poll: start a new message's clock, clear one whose time is up. True when
     /// something changed.
     pub fn summon_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let Some(flash) = &mut self.summon.flash else {
-            return false;
+        let entered = match self.summon.entrance_stage {
+            Entrance::Due if self.summon_open => {
+                // This poll can run in the reveal's own frame: wait one more.
+                self.summon.entrance_stage = Entrance::Armed;
+                tx.wake_at(now);
+                false
+            }
+            Entrance::Armed => {
+                self.summon.entrance_stage = Entrance::Played;
+                self.summon.entrance += 1;
+                true
+            }
+            _ => false,
         };
-        match flash.until {
+        let Some(flash) = &mut self.summon.flash else {
+            return entered;
+        };
+        let cleared = match flash.until {
             None => {
                 flash.until = Some(now + FLASH_SECONDS);
                 tx.wake_after(std::time::Duration::from_secs_f64(FLASH_SECONDS));
@@ -388,7 +420,8 @@ impl AppState {
                 true
             }
             Some(_) => false,
-        }
+        };
+        entered || cleared
     }
 
     // --- Actions -----------------------------------------------------------------------------

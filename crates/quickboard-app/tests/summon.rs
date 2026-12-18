@@ -465,6 +465,30 @@ fn escape_hides_and_the_next_open_starts_fresh() {
     assert_eq!(section_label(&mut rt), "Recent");
 }
 
+/// SUM-06: the card remounts a frame after every open (the reveal itself lands all motion), so
+/// its entrance plays each time; until then it draws transparent rather than unanimated.
+#[test]
+fn the_card_remounts_after_every_open_so_its_entrance_replays() {
+    use quickboard_app::summon::Entrance;
+    let fakes = Fakes::new(true);
+    let mut rt = open_summon(&fakes);
+    let first = rt.state.summon.entrance;
+    assert_eq!(rt.state.summon.entrance_stage, Entrance::Played);
+    assert!(in_summon(&mut rt, |w| w
+        .find(&format!("summon-card-{first}"))
+        .is_some()));
+    key(&mut rt, Key::Escape);
+    settle(&mut rt);
+    rt.update(on_summon_hotkey);
+    assert_eq!(rt.state.summon.entrance_stage, Entrance::Due);
+    run_frames(&mut rt, 3);
+    assert_eq!(rt.state.summon.entrance_stage, Entrance::Played);
+    assert_eq!(rt.state.summon.entrance, first + 1);
+    assert!(in_summon(&mut rt, |w| w
+        .find(&format!("summon-card-{}", first + 1))
+        .is_some()));
+}
+
 #[test]
 fn a_recent_copy_pastes() {
     let fakes = Fakes::new(true);

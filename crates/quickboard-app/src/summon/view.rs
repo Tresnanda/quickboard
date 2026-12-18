@@ -13,11 +13,9 @@ use quickboard_theme::tint::{category_tint, TintName};
 use quickboard_theme::typography::role;
 use quickboard_theme::window::SUMMON as WINDOW;
 use quickboard_theme::{icons, radius, shadow, space, Icon};
-use rune::{
-    col, el, row, text, text_input, Anim, Cx, El, ScrollSpec, SurfaceFit, Transition, Tx, Vec2,
-};
+use rune::{col, el, row, text, text_input, Anim, Cx, El, ScrollSpec, SurfaceFit, Transition, Tx};
 
-use super::{content_type, is_image_file, results, rows, Row};
+use super::{content_type, is_image_file, results, rows, Entrance, Row};
 use crate::motion::Motion;
 use crate::state::{AppState, Boot};
 use crate::style::{color, font, icon, shadow as with_shadow};
@@ -56,11 +54,8 @@ pub fn summon_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 /// The card surface, remounted per open so its entrance replays (SUM-06, SUM-07).
 fn card_el(s: &AppState, motion: Motion, body: Vec<El>) -> El {
     let card = WINDOW.card.expect("Summon has a card");
-    let open = motion.part("SUM-06", 0);
-    let entrance = Transition::scale_anchor(0.985, Vec2::new(0.5, 0.0))
-        .combined(Transition::offset(0.0, -4.0));
-    let surface = col()
-        .key(format!("summon-card-{}", s.summon.generation))
+    let mut surface = col()
+        .key(format!("summon-card-{}", s.summon.entrance))
         .role("dialog")
         .label("Summon")
         .w(card.width)
@@ -68,9 +63,15 @@ fn card_el(s: &AppState, motion: Motion, body: Vec<El>) -> El {
         .max_h(card.max_height)
         .radius(card.radius)
         .fill(color(literal::SUMMON_CARD))
-        .transition(entrance)
-        .transition_motion(open.enter, Anim::INSTANT)
-        .enter_in_instant();
+        .origin(0.5, 0.0);
+    if let Some(entrance) = card_entrance(motion) {
+        surface = if s.summon.entrance_stage == Entrance::Played {
+            surface.sequence(entrance)
+        } else {
+            // The reveal frame: the entrance starts transparent on the next one.
+            surface.opacity(0.0)
+        };
+    }
     let inner = col()
         .key("summon-card")
         .w_full()
@@ -79,6 +80,29 @@ fn card_el(s: &AppState, motion: Motion, body: Vec<El>) -> El {
         .clip_rounded(card.radius)
         .children(body);
     with_shadow(surface, shadow::SUMMON_CARD).child(inner)
+}
+
+/// SUM-06 as a one-shot keyframe pair (opacity 0 → 1, scale 0.985 → 1, y −4 → 0) on the render
+/// clock. A transition can't carry it: showing a hidden window is a settling commit, and Rune
+/// lands every entrance in it, so the remounted card would simply appear.
+fn card_entrance(motion: Motion) -> Option<rune::Sequence> {
+    use rune::{Beat, Curve};
+    use std::sync::OnceLock;
+    static BEATS: [OnceLock<Option<&'static [Beat]>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let beats = BEATS[motion.set as usize].get_or_init(|| {
+        let Curve::Tween { duration, easing } = motion.part("SUM-06", 0).enter.curve else {
+            return None;
+        };
+        let beats = [
+            Beat::new(0.0)
+                .opacity(0.0)
+                .scale(0.985)
+                .translate(0.0, -4.0),
+            Beat::new(f64::from(duration)).easing(easing),
+        ];
+        Some(Box::leak(Box::new(beats)))
+    });
+    beats.map(rune::Sequence::new)
 }
 
 fn boot_note(boot: &Boot) -> El {
