@@ -144,8 +144,10 @@ impl ProfilePatch {
     }
 }
 
-/// One-time UI flags (onboarding seen, welcome seen, Tray button discovered,
-/// recovery-key nudge dismissed).
+/// One-time flags (onboarding seen, welcome seen, Tray button discovered,
+/// recovery-key nudge dismissed, the Rune app's v1.0.0 cutover from the
+/// Tauri app done). A field added later reads as `false` from older rows
+/// (`serde(default)`), so a new flag needs no migration.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Flags {
@@ -153,6 +155,9 @@ pub struct Flags {
     pub welcomed: bool,
     pub tray_seen: bool,
     pub recovery_nudged: bool,
+    /// The production Rune app (v1.0.0) moved the Tauri app's login item
+    /// and swept its WebKit leftovers. Set once, never by the Tauri app.
+    pub tauri_cutover: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, Default)]
@@ -162,6 +167,7 @@ pub struct FlagsPatch {
     pub welcomed: Option<bool>,
     pub tray_seen: Option<bool>,
     pub recovery_nudged: Option<bool>,
+    pub tauri_cutover: Option<bool>,
 }
 
 impl FlagsPatch {
@@ -169,7 +175,7 @@ impl FlagsPatch {
         macro_rules! set {
             ($($f:ident),*) => { $(if let Some(v) = self.$f { f.$f = v; })* };
         }
-        set!(onboarded, welcomed, tray_seen, recovery_nudged);
+        set!(onboarded, welcomed, tray_seen, recovery_nudged, tauri_cutover);
     }
 }
 

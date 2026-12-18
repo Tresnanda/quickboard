@@ -69,3 +69,29 @@ fn patches_change_only_their_fields_and_persist_encrypted() {
     let hits = find_plaintext(&env.data(), &[b"Ada Fixture", b"Work Zone", b"compact"]);
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+#[test]
+fn the_tauri_cutover_flag_defaults_off_and_persists() {
+    // Flags rows written before the field existed (v0.3.0) read it as false.
+    let old: crate::kv::Flags = serde_json::from_str(
+        r#"{"onboarded":true,"welcomed":true,"traySeen":false,"recoveryNudged":false}"#,
+    )
+    .unwrap();
+    assert!(old.onboarded && !old.tauri_cutover);
+
+    let env = Env::new();
+    let core = env.open();
+    assert!(!core.flags().unwrap().tauri_cutover);
+    let f = core
+        .update_flags(FlagsPatch {
+            tauri_cutover: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(f.tauri_cutover && !f.onboarded, "only its own field changes");
+    drop(core);
+    let core = env.open();
+    assert!(core.flags().unwrap().tauri_cutover);
+    let json = serde_json::to_value(core.flags().unwrap()).unwrap();
+    assert_eq!(json["tauriCutover"], serde_json::json!(true));
+}
