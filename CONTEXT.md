@@ -104,8 +104,10 @@ unless prefixed with `src-tauri/`.
 - **Generated cover** — what a Category, Environment or the avatar shows
   without a cover image: drawn on the CPU by `covers/` in one of two
   **cover styles**, **Silk** (default: pastel mesh, satin folds, film
-  grain) or **Dither** (a port of the owner's `dither-shot` script: palette
-  from one hue, 40-step ramp, glow, hash + Bayer dither). A pure function
+  grain) or **Dither** (after the owner's `dither-shot` script: palette
+  from one hue, 40-step ramp, glow, hash + Bayer dither; since 2026-12-19 its
+  palette departs from the script: OKLab ramp, deeper tinted dark end,
+  slight hue turn). A pure function
   of style, colour source (the tint, unset: the name's default tint; or a
   photo's dominant hue), pixel size and a seed (FNV-1a of the lowercased
   name, so same-named Categories match), byte-identical on every platform

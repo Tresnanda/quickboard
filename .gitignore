@@ -30,3 +30,6 @@ pnpm-debug.log*
 
 # Claude Code session state (worktrees, local settings)
 .claude/
+
+# Cover review sheets with third-party reference crops never go in the repo
+docs/design/covers-vs-refs.png

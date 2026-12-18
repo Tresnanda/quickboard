@@ -8,7 +8,8 @@
 //!   (356×264, the 2× board card), labelled.
 //! - `covers-vs-refs.png` (only with `<refs dir>`, which holds the owner's
 //!   reference JPEGs `2.jpg` and `4.jpg`): Silk renders beside crops of the
-//!   references' gradient areas.
+//!   references' gradient areas. The references are third-party designs, so
+//!   this sheet is written to `~/dev/tmp/covers-review/`, never into the repo.
 
 use std::path::Path;
 
@@ -225,6 +226,10 @@ fn main() {
     sheet(CoverStyle::Silk, &out.join("covers-silk.png"));
     sheet(CoverStyle::Dither, &out.join("covers-dither.png"));
     if let Some(refs) = args.get(1) {
-        vs_refs(Path::new(refs), &out.join("covers-vs-refs.png"));
+        // Third-party reference crops: keep them out of the (public) repo.
+        let home = std::env::var("HOME").expect("HOME");
+        let review = Path::new(&home).join("dev/tmp/covers-review");
+        std::fs::create_dir_all(&review).unwrap();
+        vs_refs(Path::new(refs), &review.join("covers-vs-refs.png"));
     }
 }
