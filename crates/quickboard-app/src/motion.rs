@@ -141,6 +141,12 @@ fn easing(e: theme::Easing) -> Easing {
     }
 }
 
+/// Any animation as a spring, for APIs that take one (`El::motion`): see
+/// [`PartMotion::enter_spring`].
+pub fn as_spring_of(a: Anim) -> Spring {
+    as_spring(a.curve)
+}
+
 fn as_spring(c: Curve) -> Spring {
     match c {
         Curve::Spring(s) => s,

@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use quickboard_core::platform::PasteTarget;
 use quickboard_core::{
-    Appearance, Category, Change, Clip, Core, Environment, Item, OpenError, OwnerKind, Settings,
-    TrayEntry,
+    Appearance, Category, Change, Clip, Core, Environment, Flags, Item, OpenError, OwnerKind,
+    Profile, RecoveryStatus, Settings, TrayEntry,
 };
 use rune::{AppHandle, Tx, WindowHandle};
 
@@ -36,6 +36,10 @@ pub struct Board {
     pub settings: Settings,
     pub clips: Vec<Clip>,
     pub tray: Vec<TrayEntry>,
+    /// Onboarding and nudge flags, the profile card and the recovery key's status (M6).
+    pub flags: Flags,
+    pub profile: Profile,
+    pub recovery: RecoveryStatus,
 }
 
 /// A refetch of the parts of [`Board`] some changes touched. Built off the UI thread.
@@ -47,6 +51,9 @@ pub struct BoardPatch {
     pub settings: Option<Settings>,
     pub clips: Option<Vec<Clip>>,
     pub tray: Option<Vec<TrayEntry>>,
+    pub flags: Option<Flags>,
+    pub profile: Option<Profile>,
+    pub recovery: Option<RecoveryStatus>,
 }
 
 fn item_looks(core: &Core) -> Result<ItemLooks, String> {
@@ -69,6 +76,9 @@ impl Board {
             settings: core.settings()?,
             clips: core.list_clips()?,
             tray: core.tray_entries()?,
+            flags: core.flags()?,
+            profile: core.profile()?,
+            recovery: core.recovery_status()?,
         })
     }
 
@@ -88,7 +98,11 @@ impl Board {
             patch.appearance = Some(item_looks(core)?);
         }
         if any(|c| matches!(c, Change::Settings)) {
+            // Settings, profile, flags and the recovery key all report `Change::Settings`.
             patch.settings = Some(core.settings()?);
+            patch.flags = Some(core.flags()?);
+            patch.profile = Some(core.profile()?);
+            patch.recovery = Some(core.recovery_status()?);
         }
         if any(|c| matches!(c, Change::Clips)) {
             patch.clips = Some(core.list_clips()?);
@@ -119,6 +133,15 @@ impl Board {
         if let Some(tray) = patch.tray {
             self.tray = tray;
         }
+        if let Some(flags) = patch.flags {
+            self.flags = flags;
+        }
+        if let Some(profile) = patch.profile {
+            self.profile = profile;
+        }
+        if let Some(recovery) = patch.recovery {
+            self.recovery = recovery;
+        }
     }
 }
 
@@ -129,7 +152,7 @@ pub enum Boot {
     Opening,
     Ready,
     /// The keychain has no key but the folder has data (`OpenError::Recovery`): nothing was
-    /// minted or changed. M6 replaces the placeholder screen with the recovery-key flow.
+    /// minted or changed. The main window shows the recovery screen ([`crate::recovery`]).
     Recovery(String),
     /// Any other open error (locked keychain, wrong key, failed migration). Nothing changed.
     Failed(String),
@@ -149,7 +172,7 @@ impl Boot {
 pub enum Page {
     #[default]
     Board,
-    /// Placeholder until M6.
+    /// Settings ([`crate::settings::view::settings_page`]).
     Settings,
 }
 
@@ -198,6 +221,12 @@ pub struct AppState {
     pub menu_bar: Option<rune::Tray>,
     /// `--demo`: the throwaway data folder, removed when the app exits.
     pub demo_dir: Option<tempfile::TempDir>,
+    /// Settings' own state: confirm, toasts, backup phases, the recovery key flow (M6).
+    pub settings_ui: crate::settings::SettingsUi,
+    /// The first-run flow over the main window (M6).
+    pub onboarding: crate::onboarding::Onboarding,
+    /// The recovery screen's code entry (M6).
+    pub recovery: crate::recovery::RecoveryUi,
 }
 
 impl AppState {
@@ -224,6 +253,9 @@ impl AppState {
             launch_at_login: None,
             menu_bar: None,
             demo_dir: None,
+            settings_ui: crate::settings::SettingsUi::default(),
+            onboarding: crate::onboarding::Onboarding::default(),
+            recovery: crate::recovery::RecoveryUi::default(),
         }
     }
 
@@ -294,6 +326,7 @@ impl AppState {
             None => self.panels.summon.open(),
         }
         self.summon_open = true;
+        self.onboarding.saw_summon();
     }
 
     pub fn hide_summon(&mut self) {
@@ -320,6 +353,7 @@ impl AppState {
             None => self.panels.tray.open(),
         }
         self.tray_open = true;
+        self.onboarding.saw_tray();
     }
 
     pub fn hide_tray(&mut self) {

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use rune::{App, AppSpec, KeyEvent, SharedWindowSpec, Tx, Waker, WindowOptions};
 
 use crate::launch::Launch;
-use crate::state::{AppState, Panels, SUMMON, TRAY};
+use crate::state::{AppState, Page, Panels, SUMMON, TRAY};
 use crate::summon::view::summon_view;
-use crate::views::{board_view, summon_focus, tray_key, tray_view};
+use crate::views::{summon_focus, tray_key, tray_view};
 
 /// The board's size and minimum, from `reference/m0/motion-catalog.md` ("Windows: sizes and
 /// positions").
@@ -31,6 +31,8 @@ pub fn build(launch: Launch) -> App<AppState> {
         min_size: Some(BOARD_MIN),
         setup: Some(setup),
         poll: Some(poll),
+        // `--scene settings`: open on Settings (snapshots and parity scripts).
+        scenes: &[("settings", |s: &mut AppState| s.page = Page::Settings)],
         // Plus Jakarta Sans at its five weights, bundled (the theme crate's copy); the system
         // monospace for key caps, as WebKit gave `<kbd>`.
         fonts: quickboard_theme::font::FONTS,
@@ -38,7 +40,7 @@ pub fn build(launch: Launch) -> App<AppState> {
             quickboard_theme::font::FAMILY,
             quickboard_theme::typography::MONO,
         ),
-        ..AppSpec::without_init(identity.name, BOARD_SIZE, board_view)
+        ..AppSpec::without_init(identity.name, BOARD_SIZE, crate::main_window::main_view)
     };
     let mut app = App::new(spec)
         // Closing the board hides it; the menu-bar icon and the panels keep the app running.
@@ -107,9 +109,12 @@ fn summon_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.summon_key(ev, tx)
 }
 
-/// Every frame: expire Summon's footer message.
+/// Every frame: expire Summon's footer message; run Settings', onboarding's and the recovery
+/// screen's timers.
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
-    s.summon_poll(now, tx)
+    let summon = s.summon_poll(now, tx);
+    let m6 = s.m6_poll(now, tx);
+    summon || m6
 }
 
 /// Runs once before the first frame, in every mode (desktop and headless): start the thumbnail

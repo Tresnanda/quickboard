@@ -54,7 +54,7 @@ pub fn menu_pick(s: &mut AppState, id: &str, tx: &mut Tx) {
         OPEN => s.open_board(Page::Board),
         SUMMON => s.toggle_summon(tx),
         SHOW_TRAY => s.show_tray(None),
-        SETTINGS => s.open_board(Page::Settings),
+        SETTINGS => s.open_settings(),
         LOGIN => s.set_launch_at_login(!s.launch_at_login.unwrap_or(false)),
         QUIT => s.handle.quit(),
         _ => {}

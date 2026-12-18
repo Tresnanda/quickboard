@@ -3,6 +3,7 @@
 //! ```text
 //! quickboard                         run the dogfood app
 //! quickboard --demo                  (debug builds) run on throwaway demo data
+//! quickboard --first-run             (debug builds) run on a throwaway empty folder (onboarding)
 //! quickboard --import-from <dir>     copy a Quickboard data folder and its key into dogfood
 //! ```
 //!
@@ -24,7 +25,8 @@ fn main() -> ExitCode {
         };
         return import(PathBuf::from(dir));
     }
-    let demo = cfg!(debug_assertions) && args.iter().any(|a| a == "--demo");
+    let first_run = cfg!(debug_assertions) && args.iter().any(|a| a == "--first-run");
+    let demo = first_run || (cfg!(debug_assertions) && args.iter().any(|a| a == "--demo"));
     // Demo runs are throwaway and may run beside the dogfood app (and headless snapshots).
     if !demo && !rune::single_instance(DOGFOOD.bundle_id) {
         return ExitCode::SUCCESS;
@@ -34,7 +36,9 @@ fn main() -> ExitCode {
     } else {
         DataSource::Identity
     };
-    quickboard_app::app::build(Launch::new(DOGFOOD, data, Platform::native())).run();
+    let mut launch = Launch::new(DOGFOOD, data, Platform::native());
+    launch.demo_seed = !first_run;
+    quickboard_app::app::build(launch).run();
     ExitCode::SUCCESS
 }
 

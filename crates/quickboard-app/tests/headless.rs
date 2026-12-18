@@ -150,11 +150,11 @@ fn hotkeys_menu_and_escape_toggle_the_panels() {
     assert!(!rt.state.tray_open);
     assert!(shown(&rt).is_empty());
 
-    // Settings (placeholder) and Open Quickboard switch the board's page.
+    // Settings and Open Quickboard switch the board's page.
     menu_bar::on_event(&handle, TrayEvent::Menu(SETTINGS.into()));
     settle(&mut rt);
     assert_eq!(rt.state.page, Page::Settings);
-    assert!(rt.find("settings-placeholder").is_some());
+    assert!(rt.find("settings-title").is_some());
     menu_bar::on_event(&handle, TrayEvent::Menu(OPEN.into()));
     settle(&mut rt);
     assert_eq!(rt.state.page, Page::Board);

@@ -134,28 +134,9 @@ fn scroll(list: El) -> El {
 pub fn board_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = theme(cx);
     let mut root = window("board", &t);
-    if s.page == Page::Settings {
-        let login = match s.launch_at_login {
-            Some(true) => "Open at login: on",
-            Some(false) => "Open at login: off",
-            None => "Open at login: unknown",
-        };
-        return root
-            .child(title("Settings", &t))
-            .child(note(
-                "settings-placeholder",
-                "Settings arrive in M6.".into(),
-                &t,
-            ))
-            .child(note("settings-login", login.into(), &t))
-            .child(
-                text("Back to the board")
-                    .key("settings-back")
-                    .role("button")
-                    .font(type_::LABEL)
-                    .color(tok::accent(0, true))
-                    .on_press(|s: &mut AppState| s.page = Page::Board),
-            );
+    if s.page == Page::Settings && s.boot == Boot::Ready {
+        // M5's shell mounts `settings::view::settings_page` in its main card instead.
+        return crate::settings::view::settings_window(s, cx);
     }
     root = root.child(title(s.launch.identity.name, &t));
     if let Some(boot) = boot_state(s, &t) {

@@ -240,6 +240,11 @@ pub fn seed(core: &Core) -> Result<(), String> {
         let is_url = quickboard_core::clipboard::is_url(value);
         core.tray_add_text(label, value, is_url, None, false)?;
     }
+    // The demo opens on the board, as the references do; `--first-run` shows onboarding.
+    core.update_flags(quickboard_core::FlagsPatch {
+        onboarded: Some(true),
+        ..Default::default()
+    })?;
     Ok(())
 }
 

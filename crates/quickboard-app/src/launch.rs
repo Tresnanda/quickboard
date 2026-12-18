@@ -33,6 +33,9 @@ pub struct Launch {
     /// Create the menu-bar icon and read the login-item state at startup. Off in headless runs,
     /// which have no menu bar.
     pub menu_bar: bool,
+    /// Seed [`DataSource::Demo`] with the demo data; off for a first run on an empty folder
+    /// (`--first-run`, onboarding parity).
+    pub demo_seed: bool,
 }
 
 impl Launch {
@@ -42,6 +45,24 @@ impl Launch {
             data,
             platform,
             menu_bar: true,
+            demo_seed: true,
+        }
+    }
+
+    /// Where a recovery code restores the key: this run's data folder and key provider. `None`
+    /// for the demo, whose folder and in-memory key go away with the app.
+    pub fn recovery_target(&self) -> Option<(Paths, Arc<dyn KeyProvider + Send + Sync>)> {
+        match &self.data {
+            DataSource::Identity => {
+                let dir = self.identity.data_dir()?;
+                let keys = CredentialKeys::system(
+                    self.identity.keychain_service,
+                    self.identity.keychain_account,
+                );
+                Some((Paths::new(dir), Arc::new(keys)))
+            }
+            DataSource::Folder { data_dir, keys } => Some((Paths::new(data_dir), Arc::clone(keys))),
+            DataSource::Demo => None,
         }
     }
 }
@@ -94,7 +115,9 @@ impl Launch {
                     .map_err(|e| OpenFailure::Setup(format!("demo folder: {e}")))?;
                 let core = Core::open(Paths::new(dir.path().join("data")), &MemoryKeys::default())
                     .map_err(OpenFailure::Core)?;
-                crate::demo::seed(&core).map_err(OpenFailure::Setup)?;
+                if self.demo_seed {
+                    crate::demo::seed(&core).map_err(OpenFailure::Setup)?;
+                }
                 Ok(Opened {
                     core: Arc::new(core),
                     demo_dir: Some(dir),
