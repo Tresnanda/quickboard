@@ -33,6 +33,32 @@ pub struct Launch {
     /// Create the menu-bar icon and read the login-item state at startup. Off in headless runs,
     /// which have no menu bar.
     pub menu_bar: bool,
+    /// Stand-ins for what Linux can't report, so demo runs and tests can show the banners.
+    pub demo_flags: DemoFlags,
+}
+
+/// Overrides for platform state the board's banners read (`--demo` and tests only).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DemoFlags {
+    /// Accessibility granted or not, instead of asking the OS.
+    pub ax_granted: Option<bool>,
+    /// Show the update banner offering this version.
+    pub update: Option<String>,
+    /// The local hour the greeting uses (snapshots pin it).
+    pub hour: Option<u32>,
+}
+
+impl DemoFlags {
+    /// From `QUICKBOARD_DEMO_AX` (`on` / `off`), `QUICKBOARD_DEMO_UPDATE` (a version) and
+    /// `QUICKBOARD_DEMO_HOUR` (0–23).
+    pub fn from_env() -> DemoFlags {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        DemoFlags {
+            ax_granted: var("QUICKBOARD_DEMO_AX").map(|v| v != "off"),
+            update: var("QUICKBOARD_DEMO_UPDATE"),
+            hour: var("QUICKBOARD_DEMO_HOUR").and_then(|h| h.parse().ok()),
+        }
+    }
 }
 
 impl Launch {
@@ -42,6 +68,7 @@ impl Launch {
             data,
             platform,
             menu_bar: true,
+            demo_flags: DemoFlags::default(),
         }
     }
 }

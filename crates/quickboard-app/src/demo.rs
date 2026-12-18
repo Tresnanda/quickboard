@@ -192,6 +192,18 @@ pub fn seed(core: &Core) -> Result<(), String> {
             core.create_environment(env)?;
         }
     }
+    // The reference screens' Work wears the code icon.
+    if let Some(work) = core
+        .list_environments()?
+        .into_iter()
+        .find(|e| e.name == "Work")
+    {
+        let patch = AppearancePatch {
+            icon: Some(Some("code".to_owned())),
+            ..AppearancePatch::default()
+        };
+        core.set_appearance(OwnerKind::Environment, &work.id, &patch)?;
+    }
     let files = tempfile::tempdir().map_err(|e| format!("demo files: {e}"))?;
     for item in ITEMS {
         let id = match item.body {

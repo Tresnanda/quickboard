@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use quickboard_core::platform::PasteTarget;
 use quickboard_core::{
-    Appearance, Category, Change, Clip, Core, Environment, Item, OpenError, OwnerKind, Settings,
-    TrayEntry,
+    Appearance, AppearanceEntry, Category, Change, Clip, Core, Environment, Flags, Item, OpenError,
+    OwnerKind, Profile, RecoveryStatus, Settings, TrayEntry,
 };
 use rune::{AppHandle, Tx, WindowHandle};
 
@@ -36,6 +36,12 @@ pub struct Board {
     pub settings: Settings,
     pub clips: Vec<Clip>,
     pub tray: Vec<TrayEntry>,
+    /// Environment and Category appearance rows (tint, icon, cover style, custom cover).
+    pub owner_looks: Vec<AppearanceEntry>,
+    pub profile: Profile,
+    pub flags: Flags,
+    /// Whether a recovery key exists and was saved (`None` until read).
+    pub recovery: Option<RecoveryStatus>,
 }
 
 /// A refetch of the parts of [`Board`] some changes touched. Built off the UI thread.
@@ -47,28 +53,44 @@ pub struct BoardPatch {
     pub settings: Option<Settings>,
     pub clips: Option<Vec<Clip>>,
     pub tray: Option<Vec<TrayEntry>>,
+    pub owner_looks: Option<Vec<AppearanceEntry>>,
+    pub profile: Option<(Profile, Flags, Option<RecoveryStatus>)>,
 }
 
-fn item_looks(core: &Core) -> Result<ItemLooks, String> {
-    Ok(core
+/// Item appearance by id, and every other owner's appearance row.
+fn looks(core: &Core) -> Result<(ItemLooks, Vec<AppearanceEntry>), String> {
+    let (items, owners): (Vec<_>, Vec<_>) = core
         .list_appearance()?
         .into_iter()
-        .filter(|e| e.kind == OwnerKind::Item)
-        .map(|e| (e.id, e.appearance))
-        .collect())
+        .partition(|e| e.kind == OwnerKind::Item);
+    Ok((
+        items.into_iter().map(|e| (e.id, e.appearance)).collect(),
+        owners,
+    ))
+}
+
+/// The profile, the flags, and the recovery key's status (a failed read is `None`).
+fn profile(core: &Core) -> Result<(Profile, Flags, Option<RecoveryStatus>), String> {
+    Ok((core.profile()?, core.flags()?, core.recovery_status().ok()))
 }
 
 impl Board {
     /// Everything, from core. Blocks on core's lock: call it off the UI thread.
     pub fn load(core: &Core) -> Result<Board, String> {
+        let (appearance, owner_looks) = looks(core)?;
+        let (profile, flags, recovery) = profile(core)?;
         Ok(Board {
             items: core.list_items()?,
             environments: core.list_environments()?,
             categories: core.list_categories()?,
-            appearance: item_looks(core)?,
+            appearance,
             settings: core.settings()?,
             clips: core.list_clips()?,
             tray: core.tray_entries()?,
+            owner_looks,
+            profile,
+            flags,
+            recovery,
         })
     }
 
@@ -84,11 +106,15 @@ impl Board {
         if taxonomy {
             patch.taxonomy = Some((core.list_environments()?, core.list_categories()?));
         }
-        if any(|c| matches!(c, Change::Appearance)) {
-            patch.appearance = Some(item_looks(core)?);
+        // A taxonomy change can drop a Category's or Environment's appearance with it.
+        if taxonomy || any(|c| matches!(c, Change::Appearance)) {
+            let (items, owners) = looks(core)?;
+            patch.appearance = Some(items);
+            patch.owner_looks = Some(owners);
         }
         if any(|c| matches!(c, Change::Settings)) {
             patch.settings = Some(core.settings()?);
+            patch.profile = Some(profile(core)?);
         }
         if any(|c| matches!(c, Change::Clips)) {
             patch.clips = Some(core.list_clips()?);
@@ -118,6 +144,14 @@ impl Board {
         }
         if let Some(tray) = patch.tray {
             self.tray = tray;
+        }
+        if let Some(owner_looks) = patch.owner_looks {
+            self.owner_looks = owner_looks;
+        }
+        if let Some((profile, flags, recovery)) = patch.profile {
+            self.profile = profile;
+            self.flags = flags;
+            self.recovery = recovery;
         }
     }
 }
@@ -198,6 +232,10 @@ pub struct AppState {
     pub menu_bar: Option<rune::Tray>,
     /// `--demo`: the throwaway data folder, removed when the app exits.
     pub demo_dir: Option<tempfile::TempDir>,
+    /// The main window's own state (M5): scope, open surfaces, covers, notices.
+    pub ui: crate::board::BoardUi,
+    /// Toasts in the main window.
+    pub toasts: crate::ui::toast::Toasts,
 }
 
 impl AppState {
@@ -224,6 +262,8 @@ impl AppState {
             launch_at_login: None,
             menu_bar: None,
             demo_dir: None,
+            ui: crate::board::BoardUi::default(),
+            toasts: crate::ui::toast::Toasts::default(),
         }
     }
 

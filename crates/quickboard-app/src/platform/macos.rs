@@ -26,6 +26,17 @@ pub fn pointer_display() -> Option<rune::NativeDisplayId> {
         .map(rune::NativeDisplayId::MacOS)
 }
 
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+/// Whether Accessibility is granted (`AXIsProcessTrusted`). Thread-safe, never prompts.
+pub fn accessibility_trusted() -> bool {
+    // SAFETY: a plain C call with no arguments; ApplicationServices is always present on macOS.
+    unsafe { AXIsProcessTrusted() }
+}
+
 /// `kVK_ANSI_V`: the V key's virtual keycode on an ANSI layout (layout-independent position).
 const ANSI_V: CGKeyCode = 0x09;
 

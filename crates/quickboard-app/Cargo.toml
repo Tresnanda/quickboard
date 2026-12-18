@@ -18,7 +18,8 @@ path = "src/lib.rs"
 # Mac; every Rune crate used must share this URL and rev. Bump on purpose (spec #7).
 # Every other version is exact-pinned per the supply-chain rules.
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d" }
+# `jpeg-encode`: the image cropper saves JPEG covers and photos (first-party DCT code, no deps).
+rune = { git = "https://github.com/anomalyco/rune", rev = "0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d", features = ["jpeg-encode"] }
 quickboard-core = { path = "../quickboard-core" }
 quickboard-theme = { path = "../quickboard-theme" }
 
@@ -31,6 +32,9 @@ zeroize = "=1.9.0"
 
 # Debug `--demo` mode, tests and the import's staging folder: temp folders removed on drop.
 tempfile = "=3.27.0"
+
+# The board's greeting needs the local hour (`localtime_r`); already in the lockfile via Rune.
+libc = "=0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Touch ID via LocalAuthentication (ADR 0001), the approach the Tauri app's `confidential.rs`

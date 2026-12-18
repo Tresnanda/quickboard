@@ -34,7 +34,11 @@ fn main() -> ExitCode {
     } else {
         DataSource::Identity
     };
-    quickboard_app::app::build(Launch::new(DOGFOOD, data, Platform::native())).run();
+    let mut launch = Launch::new(DOGFOOD, data, Platform::native());
+    if demo {
+        launch.demo_flags = quickboard_app::launch::DemoFlags::from_env();
+    }
+    quickboard_app::app::build(launch).run();
     ExitCode::SUCCESS
 }
 

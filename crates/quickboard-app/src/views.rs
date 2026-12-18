@@ -9,7 +9,7 @@ use quickboard_core::Item;
 use rune::tok::{self, type_, Theme};
 use rune::{col, row, text, Cx, El, Key, KeyEvent, ScrollSpec, Tx};
 
-use crate::state::{AppState, Boot, Page};
+use crate::state::{AppState, Boot};
 
 fn theme(cx: &Cx<AppState>) -> Theme {
     tok::theme(cx.env().system_dark)
@@ -112,10 +112,6 @@ fn boot_state(s: &AppState, t: &Theme) -> Option<El> {
     }
 }
 
-fn status(s: &AppState, t: &Theme) -> Option<El> {
-    s.status.as_ref().map(|m| note("status", m.clone(), t))
-}
-
 fn window(key: &str, t: &Theme) -> El {
     col()
         .key(key.to_owned())
@@ -130,57 +126,59 @@ fn scroll(list: El) -> El {
     list.scroll(ScrollSpec::default()).shrink().min_h(0.0)
 }
 
-/// The main board window.
+/// The main board window: [`crate::board`] (M5).
 pub fn board_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    crate::board::view::board_view(s, cx)
+}
+
+/// What the board shows instead of itself until core is open, or when it can't open (the
+/// recovery screen is M6's).
+pub fn boot_page(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
     let t = theme(cx);
-    let mut root = window("board", &t);
-    if s.page == Page::Settings {
-        let login = match s.launch_at_login {
-            Some(true) => "Open at login: on",
-            Some(false) => "Open at login: off",
-            None => "Open at login: unknown",
-        };
-        return root
-            .child(title("Settings", &t))
-            .child(note(
-                "settings-placeholder",
-                "Settings arrive in M6.".into(),
-                &t,
-            ))
-            .child(note("settings-login", login.into(), &t))
-            .child(
-                text("Back to the board")
-                    .key("settings-back")
-                    .role("button")
-                    .font(type_::LABEL)
-                    .color(tok::accent(0, true))
-                    .on_press(|s: &mut AppState| s.page = Page::Board),
-            );
-    }
-    root = root.child(title(s.launch.identity.name, &t));
-    if let Some(boot) = boot_state(s, &t) {
-        return root.child(boot);
-    }
-    let summary = format!(
-        "{} items · {} environments · {} categories",
-        s.board.items.len(),
-        s.board.environments.len(),
-        s.board.categories.len()
-    );
+    boot_state(s, &t)
+}
+
+/// The Settings route's placeholder inside the board card. M6 replaces this function with the
+/// real page; the sidebar, `Page::Settings` and [`AppState::go_settings`] stay as they are.
+pub fn settings_page(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let t = theme(cx);
+    let login = match s.launch_at_login {
+        Some(true) => "Open at login: on",
+        Some(false) => "Open at login: off",
+        None => "Open at login: unknown",
+    };
+    window("settings", &t)
+        .child(title("Settings", &t))
+        .child(note(
+            "settings-placeholder",
+            "Settings arrive in M6.".into(),
+            &t,
+        ))
+        .child(note("settings-login", login.into(), &t))
+        .child(
+            text("Back to the board")
+                .key("settings-back")
+                .role("button")
+                .font(type_::LABEL)
+                .color(tok::accent(0, true))
+                .on_press(|s: &mut AppState| s.go_home()),
+        )
+}
+
+/// Which panels show, as text for assistive tech, agents and tests ("Summon shown · Tray
+/// hidden"), and the last pick or paste result.
+pub fn panels_status(s: &AppState) -> String {
     let shown = |open: bool| if open { "shown" } else { "hidden" };
-    let panels = format!(
+    let mut out = format!(
         "Summon {} · Tray {}",
         shown(s.summon_open),
         shown(s.tray_open)
     );
-    root = root
-        .child(note("summary", summary, &t))
-        .child(note("panels", panels, &t))
-        .child(scroll(item_list(&s.board.items, &t)));
-    if let Some(st) = status(s, &t) {
-        root = root.child(st);
+    if let Some(st) = &s.status {
+        out.push_str(" · ");
+        out.push_str(st);
     }
-    root
+    out
 }
 
 /// The Tray panel: the Shelf, the Clipboard lane and the board's Items.

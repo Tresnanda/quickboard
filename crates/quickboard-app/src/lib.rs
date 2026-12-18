@@ -9,6 +9,7 @@
 //! - [`identity`] is the dogfood identity (ADR 0003); [`import`] copies real data into it.
 
 pub mod app;
+pub mod board;
 pub mod core_link;
 pub mod demo;
 pub mod identity;
@@ -24,4 +25,5 @@ pub mod state;
 pub mod style;
 pub mod summon;
 pub mod thumbs;
+pub mod ui;
 pub mod views;
