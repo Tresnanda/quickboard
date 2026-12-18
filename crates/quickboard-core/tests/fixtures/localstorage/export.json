@@ -1,0 +1,15 @@
+{
+  "qb_environments_v1": "[\"Personal\", \"Work\", \"Side project\", \"Travel\"]",
+  "qb:appearance:v1": "{\"env:Work\": {\"icon\": \"briefcase\", \"tint\": \"sky\"}, \"env:Travel\": {\"icon\": \"globe\", \"tint\": \"mint\"}, \"env:Deleted long ago\": {\"icon\": \"star\", \"tint\": \"clay\"}, \"cat:Identity\": {\"tint\": \"rose\", \"cover\": \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAYAAAAECAIAAAAiZtkUAAAAEUlEQVR4nGM46duDhhjIFQIA128nMZF4dfQAAAAASUVORK5CYII=\"}, \"cat:Brand\": {\"tint\": \"amber\", \"icon\": \"star\"}, \"f17506ef-e12e-456c-927c-6776135983fa\": {\"tint\": \"sage\", \"icon\": \"key\", \"type\": \"note\"}, \"808934eb-beeb-435c-baf7-af51f7faa338\": {\"type\": \"link\"}, \"54010842-44a9-4f60-b5b8-3bbef56be9fc\": {\"type\": \"code\", \"icon\": \"terminal\"}, \"04848986-06d7-4561-87ac-21fdcdbc4097\": {\"type\": \"image\"}, \"9f0e0000-dead-4bee-8000-000000000000\": {\"tint\": \"clay\"}}",
+  "qb_settings_v1": "{\"confirmDelete\": false, \"defaultEnvironment\": \"Work\", \"reduceMotion\": true, \"density\": \"compact\", \"autoHideSeconds\": 30, \"lockOnBlur\": false, \"soundEffects\": false, \"clipboardHistory\": true, \"retiredOption\": 42}",
+  "qb_profile_v1": "{\"name\": \"Zoë Fixture\", \"tint\": \"mint\", \"status\": \"Shipping v0.3.0\", \"photo\": \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGMQWVABRwzEcQDhgxLBlxYFhwAAAABJRU5ErkJggg==\"}",
+  "qb_tray_v1": "[{\"id\": \"mh1x2a\", \"kind\": \"item\", \"itemId\": \"808934eb-beeb-435c-baf7-af51f7faa338\", \"label\": \"Standup link\"}, {\"id\": \"mh1x2b\", \"kind\": \"text\", \"value\": \"tray note: buy oat milk\", \"label\": \"tray note: buy oat milk\", \"lane\": \"Errands\"}, {\"id\": \"mh1x2c\", \"kind\": \"text\", \"value\": \"https://example.org/fixture-link\", \"label\": \"https://example.org/fixture-link\", \"isUrl\": true}, {\"id\": \"mh1x2d\", \"kind\": \"file\", \"path\": \"$DATA/staged/18f0a/receipt-fixture.png\", \"label\": \"receipt-fixture.png\", \"mime\": \"image/png\", \"lane\": \"Receipts\"}, {\"id\": \"mh1x2e\", \"kind\": \"file\", \"path\": \"$TMP/quickboard-clip/18f0b/clip.png\", \"label\": \"Pasted image 6\", \"mime\": \"image/png\"}, {\"id\": \"mh1x2f\", \"kind\": \"file\", \"path\": \"$DATA/staged/0000/reaped-long-ago.pdf\", \"label\": \"reaped-long-ago.pdf\"}, {\"id\": \"mh1x2g\", \"kind\": \"item\", \"itemId\": \"9f0e0000-dead-4bee-8000-000000000000\", \"label\": \"Deleted item\"}, {\"id\": \"mh1x2h\", \"kind\": \"text\", \"value\": \"transient commit-only text\", \"label\": \"transient\", \"transient\": true}]",
+  "qb_tray_lanes_v1": "[\"Errands\", \"Receipts\", \"Empty lane\"]",
+  "qb_tray_seen_v1": "1",
+  "qb_onboarded_v1": "1",
+  "qb_welcomed_v1": "1",
+  "qb_clipboard_img_seq_v1": "7",
+  "qb_clipboard_suppress_v1": "[{\"value\": \"suppressed secret value\", \"ts\": 1765000000000}]",
+  "qb_clipboard_img_suppress_v1": "1765000000000",
+  "qb_clipboard_v1": "[{\"id\": \"lc1\", \"kind\": \"text\", \"value\": \"legacy local clip\", \"label\": \"legacy local clip\", \"ts\": 1764000000}]"
+}
