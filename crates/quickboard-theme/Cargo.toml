@@ -1,0 +1,13 @@
+[package]
+name = "quickboard-theme"
+version = "0.1.0"
+description = "Quickboard's design foundation as plain Rust data: tokens, motion presets, icons and the bundled font."
+edition = "2021"
+publish = false
+
+# No dependencies on purpose (issue #7): no Rune, no UI crate, nothing that
+# needs building. The Rune app (crates/quickboard-app) converts these plain
+# values into Rune types, so swapping the UI framework never touches this crate.
+# Bundled third-party assets: fonts/ (Plus Jakarta Sans, OFL 1.1) and the
+# embedded Hugeicons SVGs (MIT); see THIRD_PARTY_NOTICES.md.
+[dependencies]
