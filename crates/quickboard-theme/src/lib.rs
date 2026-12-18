@@ -23,6 +23,7 @@ pub mod shadow;
 pub mod space;
 pub mod summon;
 pub mod tint;
+pub mod tray;
 pub mod typography;
 pub mod window;
 
