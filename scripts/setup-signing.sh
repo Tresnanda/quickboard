@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# RETIRED at v0.3.0: releases are signed with the owner's Apple Development
+# identity instead (ADR 0005, docs/RELEASING.md); release.sh no longer uses
+# this certificate. Kept only to rebuild a pre-0.3.0 build the old way.
+#
 # One-time: set up a STABLE self-signed code-signing certificate so Quickboard
 # builds are signed with the same identity every time. macOS keys app permissions
 # (Accessibility, etc.) to the signature — a stable one means updates keep their

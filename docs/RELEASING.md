@@ -16,32 +16,49 @@ users' apps pick it up on their next launch.
 - **Config**: `bundle.createUpdaterArtifacts: true` and the updater endpoint point
   at `https://github.com/Tresnanda/quickboard/releases/latest/download/latest.json`.
 
-To add a password to the key later: `pnpm tauri signer generate -w ~/.tauri/quickboard.key -f`
-(re-run before your first real release; it changes the pubkey, so update the config).
+- **Key password**: `release.sh` refuses to run unless `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+  holds the key's password (an empty password is an error, not a default). Keep the
+  password in your password manager and export it in the shell you release from.
+  To set or change it: `pnpm tauri signer generate -w ~/.tauri/quickboard.key -f`
+  (this changes the pubkey, so update `plugins.updater.pubkey` in the config too).
 
-### Code signing (so permissions survive updates)
+### Code signing (so the keychain and permissions survive updates)
 
-macOS ties an app's permissions (Accessibility, etc.) to its **code signature**. The
-default ad-hoc signing produces a *different* signature every build, so macOS treats
-each update as a new app and resets permissions. To avoid that, builds are signed with
-a stable self-signed cert:
+From **v0.3.0**, builds are signed with the owner's **personal Apple Development
+identity** (free personal team; ADR 0005). Its Team ID is what macOS ties keychain
+access and Accessibility permission to, so later updates don't ask again. The old
+"Quickboard Self-Signed" certificate (`scripts/setup-signing.sh`) had no Team ID, so
+every update prompted for the keychain password; it is retired.
 
-```sh
-./scripts/setup-signing.sh   # one-time: creates + trusts "Quickboard Self-Signed" (asks for your password)
-```
+One-time setup on the release Mac:
 
-After that, `./scripts/release.sh` signs automatically (it exports `APPLE_SIGNING_IDENTITY`;
-if the cert is missing it warns and builds unsigned). This is **not** Apple notarization —
-Gatekeeper still shows "unidentified developer" on a fresh install (right-click → Open once);
-for clean distribution to others you'd need an Apple Developer ID + notarization.
+1. Sign in to Xcode with your Apple ID (Xcode → Settings → Accounts), then
+   **Manage Certificates → + → Apple Development**. This puts an
+   `Apple Development: <you> (<id>)` identity in your login keychain.
+2. Check it: `security find-identity -v -p codesigning` lists it.
+
+`release.sh` picks the identity itself: `QB_SIGN_IDENTITY` if set (the full name, as
+`find-identity` prints it), otherwise the single `Apple Development:` identity it finds.
+It aborts if there are none or several. Optionally set `QB_TEAM_ID` to the expected team
+and it checks the built app against it. Never commit the identity name or team to the
+repo; it's public.
+
+After `pnpm tauri build`, the script verifies the app (`codesign --verify --deep
+--strict`, signed by that identity, a real Team ID, not ad-hoc) and **fails hard**
+otherwise: an unsigned build must never reach the feed.
+
+This is still **not** notarization: Gatekeeper shows "unidentified developer" on a
+fresh install (right-click → Open once). A paid Developer ID is a separate decision.
 
 ## Cut a release
 
-1. **Bump the version** in `src-tauri/tauri.conf.json` (`"version"`). The updater
-   only offers a build whose version is **higher** than what's installed (SemVer).
-   Bump `package.json` too if you like them matched.
-2. **Build + package** (signs the update and assembles `./release/`):
+1. **Bump the version** in `src-tauri/tauri.conf.json`, `package.json`,
+   `src-tauri/Cargo.toml` and the `quickboard` entry of the root `Cargo.lock`. The
+   updater only offers a build whose version is **higher** than what's installed
+   (SemVer); `release.sh` refuses to run if the four disagree.
+2. **Build + package** (signs the app and the update, assembles `./release/`):
    ```sh
+   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'   # from your password manager
    ./scripts/release.sh            # build only
    ./scripts/release.sh --publish  # build + create the GitHub Release via `gh`
    ```
@@ -64,6 +81,24 @@ That's it. Open installed apps will see the update on next launch.
 - **`latest.json`** — the feed the endpoint serves. `version` + per-platform
   `signature`/`url`. The macOS-arm64 key is `darwin-aarch64`.
 - **`*.dmg`** — only for people installing fresh; not used by the updater.
+
+## v0.3.0: one-time prompts on every existing install
+
+v0.3.0 is the first build signed with the Apple Development identity, so macOS sees a
+new signer once. Expect, on each Mac that updates from v0.2.x:
+
+- **One keychain prompt** at the first launch: "quickboard wants to use your
+  confidential information stored in "quickboard" in your keychain." Enter the login
+  password and choose **Always Allow**. Choosing Deny makes the app show the recovery
+  screen (the key can't be read); quit and reopen to be asked again.
+- **One Accessibility re-grant**: auto-paste stops working until quickboard is
+  allowed again in System Settings → Privacy & Security → Accessibility. The board's
+  banner links there. If the old entry is still listed, remove it with − and add the
+  app again.
+- The data upgrade runs once on that launch (snapshot first, kept 14 days).
+
+Later releases signed by the same team should update silently; re-verify that at
+v0.3.0 → v0.3.1. The release notes in `docs/release-notes/v0.3.0.md` tell users this.
 
 ## Gotchas
 
