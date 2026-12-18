@@ -72,7 +72,9 @@ pub enum Tint {
 
 /// One tint's cover data: `[hue start°, hue end°, saturation %]` from
 /// `TINT_RANGE` in `src/lib/cover.ts` (Silk's sweep), and the tint's `pin`
-/// colour (its most saturated token), whose hue drives Dither.
+/// colour (its most saturated token), whose hue drives Dither. The warm
+/// tints' sweeps depart from `cover.ts` since the owner's 2026-12-19
+/// review: orange to coral, never into yellow or cream.
 struct TintData {
     range: [f64; 3],
     pin: u32,
@@ -118,9 +120,9 @@ impl Tint {
 
     fn data(self) -> TintData {
         let (range, pin) = match self {
-            Tint::Sand => ([36.0, 54.0, 46.0], 0xb89b54),
-            Tint::Amber => ([28.0, 52.0, 56.0], 0xc6a23f),
-            Tint::Clay => ([10.0, 40.0, 52.0], 0xb07e5e),
+            Tint::Sand => ([18.0, 34.0, 50.0], 0xb89b54),
+            Tint::Amber => ([14.0, 30.0, 60.0], 0xc6a23f),
+            Tint::Clay => ([0.0, 20.0, 54.0], 0xb07e5e),
             Tint::Rose => ([320.0, 358.0, 52.0], 0xb86a78),
             Tint::Lilac => ([262.0, 320.0, 50.0], 0x8674c4),
             Tint::Violet => ([232.0, 314.0, 54.0], 0x7a68c0),
@@ -243,12 +245,12 @@ impl SilkPalette {
         let s = (sat * 1.6).min(92.0);
         SilkPalette {
             fields: [
-                hsl_pct(at(0.05), s, 71.0),
-                hsl_pct(at(0.45), s * 0.95, 76.0),
-                hsl_pct(at(0.95), s, 78.0),
-                hsl_pct(at(0.7), s * 0.8, 87.0),
+                hsl_pct(at(0.05), s, 73.0),
+                hsl_pct(at(0.45), s * 0.95, 78.0),
+                hsl_pct(at(0.95), s, 80.0),
+                hsl_pct(at(0.7), s * 0.8, 89.0),
             ],
-            highlight: hsl_pct(at(0.55), s * 0.6, 97.0),
+            highlight: hsl_pct(at(0.55), s * 0.35, 98.5),
         }
     }
 }

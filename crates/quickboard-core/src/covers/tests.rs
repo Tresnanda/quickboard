@@ -71,7 +71,7 @@ fn renders_are_pinned() {
     );
 }
 
-const SILK_FINGERPRINT: u64 = 11_948_475_342_942_536_853;
+const SILK_FINGERPRINT: u64 = 15_768_985_920_153_864_004;
 const DITHER_FINGERPRINT: u64 = 4_515_479_159_602_628_896;
 
 #[test]
