@@ -8,7 +8,8 @@ use rune::{App, AppSpec, KeyEvent, SharedWindowSpec, Tx, Waker, WindowOptions};
 use crate::launch::Launch;
 use crate::state::{AppState, Panels, SUMMON, TRAY};
 use crate::summon::view::summon_view;
-use crate::views::{board_view, summon_focus, tray_key, tray_view};
+use crate::tray::view::tray_view;
+use crate::views::{board_view, summon_focus};
 
 /// The board's size and minimum, from `reference/m0/motion-catalog.md` ("Windows: sizes and
 /// positions").
@@ -38,7 +39,7 @@ pub fn build(launch: Launch) -> App<AppState> {
             quickboard_theme::font::FAMILY,
             quickboard_theme::typography::MONO,
         ),
-        ..AppSpec::without_init(identity.name, BOARD_SIZE, board_view)
+        ..AppSpec::without_init(identity.name, BOARD_SIZE, main_view)
     };
     let mut app = App::new(spec)
         // Closing the board hides it; the menu-bar icon and the panels keep the app running.
@@ -69,7 +70,7 @@ pub fn build(launch: Launch) -> App<AppState> {
         SharedWindowSpec::new(TRAY, "Tray", TRAY_SIZE, tray_view)
             .options(tray_options())
             .keep_running()
-            .on_key(tray_key)
+            .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.tray_key(ev, tx))
             .on_close(|s: &mut AppState, _| s.tray_open = false),
     );
     let handle = app.handle();
@@ -107,14 +108,23 @@ fn summon_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.summon_key(ev, tx)
 }
 
-/// Every frame: expire Summon's footer message.
+/// The main window: the board, with the Tray's nudge and commit sheet over it (M4).
+fn main_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
+    let board = board_view(s, cx);
+    crate::tray::main_overlays(board, s, cx)
+}
+
+/// Every frame: expire Summon's footer message; the Tray's timers.
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
-    s.summon_poll(now, tx)
+    let summon = s.summon_poll(now, tx);
+    let tray = s.tray_poll(now, tx);
+    summon || tray
 }
 
 /// Runs once before the first frame, in every mode (desktop and headless): start the thumbnail
 /// decoder and start opening core.
 fn setup(s: &mut AppState, waker: Waker) {
+    s.tray_ui.thumbs.start(waker.clone());
     s.thumbs.start(waker);
     if !s.core_started {
         s.core_started = true;

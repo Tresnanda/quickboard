@@ -13,6 +13,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_quickboard");
 const WAIT_FOR_ITEMS: &str = r#"{"t":0.05,"key":"items","wait_s":15}"#;
 /// Open Summon with its hotkey, then wait for its search field and focus it (a bare `"key"`
 /// step would tap the element; `focus_key` only waits and focuses).
+/// Open the Tray with its hotkey and wait for its list (core opens in the background).
+const OPEN_TRAY: [&str; 2] = [
+    r#"{"t":0.3,"shortcut":"ctrl+alt+shift+space"}"#,
+    r#"{"t":0.35,"key":"tray-list","wait_s":15}"#,
+];
 const OPEN_SUMMON: [&str; 2] = [
     r#"{"t":0.3,"shortcut":"ctrl+alt+space"}"#,
     r#"{"t":0.35,"focus_key":"summon-query","wait_s":15,"ring":false}"#,
@@ -93,12 +98,17 @@ fn snapshots_of_the_three_windows() {
     let dir = scratch();
     let wait = write_script(dir.path(), "wait.json", &[WAIT_FOR_ITEMS]);
     let open = write_script(dir.path(), "open.json", &OPEN_SUMMON);
+    let tray = write_script(dir.path(), "tray.json", &OPEN_TRAY);
     let snapshots = Path::new(env!("CARGO_MANIFEST_DIR")).join("snapshots");
     std::fs::create_dir_all(&snapshots).unwrap();
     for window in ["main", "summon", "tray"] {
         let png = snapshots.join(format!("{window}.png"));
         let _ = std::fs::remove_file(&png);
-        let script = if window == "summon" { &open } else { &wait };
+        let script = match window {
+            "summon" => &open,
+            "tray" => &tray,
+            _ => &wait,
+        };
         let out = run(&[
             "--script".as_ref(),
             script.as_os_str(),

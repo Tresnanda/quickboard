@@ -10,6 +10,7 @@ use quickboard_app::keys::MemoryKeys;
 use quickboard_app::launch::DataSource;
 use quickboard_app::menu_bar::{self, OPEN, SETTINGS, SHOW_TRAY, SUMMON as MENU_SUMMON};
 use quickboard_app::state::{Boot, Page, SUMMON, TRAY};
+use quickboard_app::tray::View;
 use quickboard_app::views::item_label;
 use quickboard_core::{Core, Paths};
 use rune::{Key, KeyEvent, Mods, TrayEvent};
@@ -55,9 +56,10 @@ fn every_window_renders_the_demo_items() {
     let mut open = shown(&rt);
     open.sort();
     assert_eq!(open, [SUMMON, TRAY]);
-    // Summon lists the eight most recent; the Tray (placeholder) lists every Item.
+    // Summon lists the eight most recent.
     let recent = quickboard_core::search::most_recent(&items);
-    for (key, shown) in [(SUMMON, &recent[..8]), (TRAY, &recent[..])] {
+    let (key, shown) = (SUMMON, &recent[..8]);
+    {
         rt.with_window(key, |w| {
             w.frame(1.0 / 60.0);
             for item in shown {
@@ -75,14 +77,21 @@ fn every_window_renders_the_demo_items() {
         })
         .expect("window is open");
     }
+    // The Tray: its Shelf by default, then the Clipboard and Board views.
     let (entries, clips) = (rt.state.board.tray.clone(), rt.state.board.clips.clone());
     rt.with_window(TRAY, |w| {
+        w.frame(1.0 / 60.0);
         for e in &entries {
             assert!(
                 w.find(&format!("entry-{}", e.id)).is_some(),
                 "shelf entry {}",
                 e.label
             );
+        }
+        // The Clipboard view.
+        w.update(|s, _| s.tray_show_view(View::Clipboard));
+        for _ in 0..40 {
+            w.frame(1.0 / 60.0);
         }
         for c in &clips {
             assert!(
@@ -91,6 +100,28 @@ fn every_window_renders_the_demo_items() {
                 c.label
             );
             assert!(has_list_item(w, &c.label), "a11y clip {}", c.label);
+        }
+        // The Board view, one Environment at a time.
+        for env in ["Work", "Personal"] {
+            w.update(move |s, _| {
+                s.tray_show_view(View::Board);
+                s.tray_set_board_env(env.to_owned());
+            });
+            for _ in 0..40 {
+                w.frame(1.0 / 60.0);
+            }
+            for item in items.iter().filter(|i| i.environment == env) {
+                assert!(
+                    w.find(&format!("item-{}", item.id)).is_some(),
+                    "tray board row {}",
+                    item.label
+                );
+                assert!(
+                    has_list_item(w, &item.label),
+                    "tray a11y item {}",
+                    item.label
+                );
+            }
         }
     });
 }
@@ -114,9 +145,9 @@ fn hotkeys_menu_and_escape_toggle_the_panels() {
     settle(&mut rt);
     assert!(rt.state.tray_open);
     assert_eq!(shown(&rt), [TRAY]);
+    // The hotkey closes the Tray after its 180 ms exit (TRY-08).
     rt.update(on_tray_hotkey);
-    settle(&mut rt);
-    assert!(!rt.state.tray_open);
+    wait_for(&mut rt, "the Tray to hide", |s| !s.tray_open);
     assert!(shown(&rt).is_empty());
 
     // The menu-bar icon's menu, through the same path its callback uses.
@@ -146,8 +177,7 @@ fn hotkeys_menu_and_escape_toggle_the_panels() {
         });
         w.frame(1.0 / 60.0);
     });
-    settle(&mut rt);
-    assert!(!rt.state.tray_open);
+    wait_for(&mut rt, "the Tray to hide", |s| !s.tray_open);
     assert!(shown(&rt).is_empty());
 
     // Settings (placeholder) and Open Quickboard switch the board's page.
@@ -193,8 +223,15 @@ fn a_core_change_reaches_all_three_windows() {
     let key = format!("item-{id}");
     assert!(rt.find(&key).is_some(), "board shows the new item");
     assert!(has_list_item(&rt, "Fresh idea"));
+    // The Tray lists it in its Board view, in its Environment.
+    rt.state.tray_show_view(quickboard_app::tray::View::Board);
+    rt.state.tray_set_board_env("Personal".into());
+    settle(&mut rt);
     for window in [SUMMON, TRAY] {
         rt.with_window(window, |w| {
+            for _ in 0..30 {
+                w.frame(1.0 / 60.0);
+            }
             w.frame(1.0 / 60.0);
             assert!(w.find(&key).is_some(), "{window} shows the new item");
             assert!(

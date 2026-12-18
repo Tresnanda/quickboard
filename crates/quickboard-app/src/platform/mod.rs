@@ -31,6 +31,11 @@ pub trait PasteHost: Paster + Send + Sync {
     fn activate(&self, target: PasteTarget);
     /// Send the paste keystroke (⌘V) to whatever is in the foreground.
     fn send_paste_keystroke(&self) -> Result<(), PasteError>;
+    /// The foreground app's name, for a clip's source (the Tray's Clipboard view). Read from
+    /// the clipboard watcher's timer thread.
+    fn frontmost_app_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The display under the pointer, where the platform can tell (macOS); `None` elsewhere, and
