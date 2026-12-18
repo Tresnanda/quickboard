@@ -6,14 +6,16 @@
 //! | Module | What |
 //! |---|---|
 //! | [`Fx`] | the motion a view builds with: catalog sites → curves, press and hover feel, reduced motion |
-//! | [`button`] | [`button::Button`] (ink, outline, danger, soft danger, ghost) [`button::icon_button`] and [`button::glyph_button`] |
+//! | [`button`] | [`button::Button`] (ink, outline, danger, soft danger, ghost), Settings' 32 pt [`button::row_button`], [`button::icon_button`] and [`button::glyph_button`] |
 //! | [`input`] | `.qb-input` text fields and areas, and [`input::field`] (label above a control) |
-//! | [`switch`] | the one 44 × 24 toggle |
+//! | [`switch`] | the one 44 × 24 toggle, in each screen's [`switch::Look`] |
 //! | [`star`] | the favourite star: gold and filled when pinned |
-//! | [`picker`] | tint swatches, icon cells and segmented controls |
+//! | [`picker`] | tint swatches, icon cells, the sheet's sliding-pill segments and Settings' [`picker::segmented_control`] |
+//! | [`select`] | a trigger with a listbox under it (`Select.tsx`) |
 //! | [`modal`] | a scrim plus a centred card: focus trap, Escape and outside-click dismissal, enter/exit |
+//! | [`confirm`] | the confirm dialog (`ConfirmDialog.tsx`) on [`modal`] |
 //! | [`menu`] | a dropdown anchored to its trigger, with items |
-//! | [`toast`] | the toast stack: [`toast::Toasts`] in state, `push`, `poll`, `view` |
+//! | [`toast`] | the app's one toast stack: [`toast::Toasts`] in state, `push`, `poll`, `view` |
 //! | [`tooltip`] | a hover hint (the app's tooltips were native `title`s) |
 //!
 //! Reduced motion: build the view with [`Fx::new`] after calling `cx.reduced_motion(true)` when
@@ -21,21 +23,37 @@
 //! scale and blur at once under reduced motion).
 
 pub mod button;
+pub mod confirm;
 pub mod input;
 pub mod menu;
 pub mod modal;
 pub mod picker;
+pub mod select;
 pub mod star;
 pub mod switch;
 pub mod toast;
 pub mod tooltip;
 
+use std::rc::Rc;
+
 use quickboard_theme::Rgba;
-use rune::{Cx, El};
+use rune::{Cx, El, Tx};
 
 use crate::motion::{Motion, PartMotion};
 use crate::state::AppState;
 use crate::style::color;
+
+/// A press handler a primitive wires to its control.
+pub type Handler = Rc<dyn Fn(&mut AppState, &mut Tx)>;
+/// A choice handler (segmented controls).
+pub type Pick = Rc<dyn Fn(&mut AppState, &str)>;
+/// A choice handler that gets the change's `Tx` (the select).
+pub type PickTx = Rc<dyn Fn(&mut AppState, &str, &mut Tx)>;
+
+/// Wrap a closure as a [`Handler`].
+pub fn handler(f: impl Fn(&mut AppState, &mut Tx) + 'static) -> Handler {
+    Rc::new(f)
+}
 
 /// The motion a view builds with: the app's motion set plus whether this commit reduces motion.
 #[derive(Clone, Copy, Debug)]

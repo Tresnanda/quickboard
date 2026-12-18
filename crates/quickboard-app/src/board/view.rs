@@ -40,7 +40,6 @@ pub fn board_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     };
     root = root.child(shell(s, fx, window, main));
     root = root.children(overlays(s, fx, window));
-    root = root.child(s.toasts.view(fx));
     // Every picture on screen has decoded: snapshots and tests wait for this.
     if s.ui.covers.settled() && s.thumbs.settled() {
         root = root.child(

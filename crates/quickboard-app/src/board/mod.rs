@@ -187,14 +187,8 @@ pub enum ConfirmAction {
     DeleteEnvironment(String, String, String),
 }
 
-/// A confirm dialog (`ConfirmDialog.tsx`).
-pub struct Confirm {
-    pub title: String,
-    pub message: String,
-    pub confirm_label: String,
-    pub danger: bool,
-    pub action: ConfirmAction,
-}
+/// A confirm dialog (`ConfirmDialog.tsx`, [`crate::ui::confirm`]).
+pub type Confirm = crate::ui::confirm::Confirm<ConfirmAction>;
 
 /// The updater's state as the banner shows it (`useUpdater`). Nothing sets it on fedora; the
 /// updater is wired on the Mac.

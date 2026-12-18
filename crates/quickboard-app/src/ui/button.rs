@@ -1,5 +1,5 @@
-//! Buttons: the ink primary, the white outline, danger and soft danger, and a ghost, plus round or
-//! square icon buttons. Each returns an [`El`] keyed and labelled for assistive tech; add
+//! Buttons: the ink primary, the white outline, danger and soft danger, and a ghost; Settings'
+//! 32 pt row buttons ([`row_button`]); plus round or square icon buttons. Each returns an [`El`] keyed and labelled for assistive tech; add
 //! `.on_press(..)` (and `.grow(1.0)` or `.w_full()` for layout) yourself.
 //!
 //! ```ignore
@@ -13,12 +13,14 @@
 
 use quickboard_theme::board::{button as b, text};
 use quickboard_theme::color::{self as c, literal, overlay};
+use quickboard_theme::settings as st;
 use quickboard_theme::shadow;
 use quickboard_theme::typography::TextStyle;
 use quickboard_theme::{Icon, Rgba};
-use rune::{row, text as label_text, El};
+use rune::{row, text as label_text, El, Tx};
 
-use super::Fx;
+use super::{Fx, Handler};
+use crate::state::AppState;
 use crate::style::{color, font, icon as glyph, shadow as with_shadow};
 
 /// How a button looks.
@@ -205,4 +207,83 @@ pub fn close_button(key: impl Into<String>, fx: Fx) -> El {
 /// A quiet hover for icon buttons on white (`hover:bg-black/[0.06]`).
 pub fn quiet_hover(e: El, fx: Fx) -> El {
     fx.hover_fill_instant(e, overlay::HOVER_STRONG)
+}
+
+// --- Row buttons (Settings) ----------------------------------------------------------------
+
+/// How a [`row_button`] looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// White with the default border, ink text ("Export…", "Replay", "Check for updates").
+    Plain,
+    /// Ink with white text ("Create…").
+    Ink,
+    /// "Clear…": rose.
+    Danger,
+    /// A backup button's done state: green.
+    Done,
+}
+
+/// Settings' 32 pt row button (radius 9, 12 semibold): an optional icon, then its label element
+/// (a spinner, a count, a done check …). Disabled: 50% and no press.
+pub fn row_button(
+    key: &str,
+    look: Look,
+    leading: Option<El>,
+    label: El,
+    disabled: bool,
+    fx: Fx,
+    press: Handler,
+) -> El {
+    let (fill, border) = match look {
+        Look::Plain => (c::ELEV, Some(c::BORDER)),
+        Look::Ink => (c::INK, None),
+        Look::Danger => (st::tone::DANGER_FILL, Some(st::tone::DANGER_BORDER)),
+        Look::Done => (st::tone::DONE_FILL, Some(st::tone::DONE_BORDER)),
+    };
+    let mut b = row()
+        .key(key.to_owned())
+        .role("button")
+        .h(st::BUTTON_H)
+        .px(st::BUTTON_PAD_X)
+        .gap(st::BUTTON_GAP)
+        .items_center()
+        .justify_center()
+        .radius(st::BUTTON_RADIUS)
+        .fill(color(fill))
+        .keyboard_focus_only()
+        .disabled(disabled);
+    if let Some(border) = border {
+        b = b.border(1.0, color(border)).border_layout();
+    }
+    if let Some(i) = leading {
+        b = b.child(i);
+    }
+    b = b.child(label);
+    if disabled {
+        return b.opacity(0.5);
+    }
+    on(fx.press_site(b, 0.96, "SET-01", 1), &press)
+}
+
+/// The ink colour of a [`Look`]'s label and icon.
+pub fn ink(look: Look) -> quickboard_theme::Rgba {
+    match look {
+        Look::Plain => c::INK,
+        Look::Ink => c::ELEV,
+        Look::Danger => literal::DANGER,
+        Look::Done => literal::SUCCESS_INK,
+    }
+}
+
+/// A [`row_button`]'s label text.
+pub fn row_text(s: impl Into<String>, look: Look) -> El {
+    label_text(s.into())
+        .font(font(st::text::BUTTON))
+        .color(color(ink(look)))
+}
+
+fn on(e: El, h: &Handler) -> El {
+    let h = h.clone();
+    e.on_press(move |s: &mut AppState, tx: &mut Tx| h(s, tx))
 }

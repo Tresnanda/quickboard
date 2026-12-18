@@ -4,15 +4,19 @@
 //! - [`icon_cell`]: a 34 pt icon choice, ink when chosen (SHT-33).
 //! - [`segment`]: one segment; give the chosen one's pill a `matched` id per control so it
 //!   slides between segments (SHT-25). Lay several out with [`segmented`].
+//! - [`segmented_control`]: Settings' compact control (SET-04): a grey track whose chosen
+//!   segment is white with `shadow-sm`, swapping at once.
 
 use quickboard_theme::board::{ink, picker as p};
 use quickboard_theme::color::{self as c, literal, overlay};
 use quickboard_theme::radius;
+use quickboard_theme::settings as st;
 use quickboard_theme::{Icon, TintName};
-use rune::{el, row, text, El};
+use rune::{el, row, text, Anim, El, Tx};
 
-use super::Fx;
-use crate::style::{color, font, icon};
+use super::{Fx, Pick};
+use crate::state::AppState;
+use crate::style::{color, font, icon, shadow as with_shadow};
 
 /// A tint swatch: `size` points with `radius`, the tint's card colour, a black/7 hairline. Chosen:
 /// a 2 pt black/25 ring 1 pt out and a black/55 check at `check`.
@@ -177,3 +181,56 @@ pub fn round_swatch(key: impl Into<String>, tint: TintName, chosen: bool, fx: Fx
 
 /// The danger ink, for pickers that delete.
 pub const DANGER: quickboard_theme::Rgba = literal::DANGER;
+
+/// Settings' segmented control (SET-04): segments switch instantly; the chosen one is white with
+/// `shadow-sm`. Keys: `key` (the radiogroup) and `<key>-<value>` (each radio).
+pub fn segmented_control(
+    key: &str,
+    label: &str,
+    options: &[(&str, &str)],
+    value: &str,
+    fx: Fx,
+    pick: Pick,
+) -> El {
+    let mut track = row()
+        .key(key.to_owned())
+        .role("radiogroup")
+        .label(label.to_owned())
+        .padding(st::SEG_PAD)
+        .radius(st::SEG_RADIUS)
+        .fill(color(st::SEG_TRACK))
+        .instant_changes();
+    for (v, l) in options {
+        let chosen = *v == value;
+        let mut seg = row()
+            .key(format!("{key}-{v}"))
+            .role("radio")
+            .label((*l).to_owned())
+            .checked(chosen)
+            .radius(st::SEG_ITEM_RADIUS)
+            .px(st::SEG_ITEM_PAD_X)
+            .py(st::SEG_ITEM_PAD_Y)
+            .hover_group()
+            .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+            .keyboard_focus_only();
+        let mut label_el = text((*l).to_owned())
+            .font(font(st::text::SEGMENT))
+            .color(color(if chosen { c::INK } else { c::MUTED }));
+        if chosen {
+            seg = with_shadow(seg.fill(color(c::ELEV)), quickboard_theme::shadow::SM);
+        } else {
+            label_el = label_el.group_color(color(c::INK));
+        }
+        let pick = pick.clone();
+        let v = (*v).to_owned();
+        seg = seg
+            .child(label_el)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                // SET-04 swaps at once: the white pill and the label colours don't fade.
+                tx.instant();
+                pick(s, &v)
+            });
+        track = track.child(fx.press_site(seg, 0.96, "SET-04", 1));
+    }
+    track
+}

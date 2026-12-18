@@ -8,7 +8,7 @@ use quickboard_core::CoverStyle;
 use quickboard_theme::board::{
     self as t, cropper as cr, icon as ic, ink, modal as m, profile as pf, text as tx,
 };
-use quickboard_theme::color::{self as c, literal, overlay};
+use quickboard_theme::color::{self as c, literal};
 use quickboard_theme::{radius, shadow, Icon, Rgba, TintName};
 use rune::{col, el, row, text, El, Phase, SurfaceFit, Transition, Tx};
 
@@ -17,6 +17,7 @@ use super::{data, Confirm, CropTarget, Cropper, EnvModal, FolderEdit, ProfileEdi
 use crate::state::AppState;
 use crate::style::{color, font, icon, shadow as with_shadow};
 use crate::ui::button::{close_button, icon_button, Button, Variant};
+use crate::ui::confirm::Focus;
 use crate::ui::input::{field, labelled, text_field};
 use crate::ui::modal::{modal, ModalSpec};
 use crate::ui::picker::{icon_cell, round_swatch, segment, segmented, swatch, swatch_row};
@@ -710,69 +711,14 @@ pub fn profile_editor(s: &AppState, p: &ProfileEdit, fx: Fx, window: (f32, f32))
 // --- Confirm ---------------------------------------------------------------------------------------
 
 pub fn confirm(cf: &Confirm, fx: Fx, window: (f32, f32)) -> Vec<El> {
-    let card = with_shadow(
-        col()
-            .role("alertdialog")
-            .label(cf.title.clone())
-            .padding(20.0)
-            .radius(20.0)
-            .fill(color(c::ELEV))
-            .child(
-                text(cf.title.clone())
-                    .key("confirm-title")
-                    .role("heading")
-                    .font(font(tx::CONFIRM_TITLE))
-                    .color(color(c::INK)),
-            )
-            .child(
-                text(cf.message.clone())
-                    .key("confirm-message")
-                    .wrap()
-                    .mt(6.0)
-                    .font(font(tx::CONFIRM_MESSAGE))
-                    .color(color(c::MUTED)),
-            )
-            .child(
-                row()
-                    .mt(20.0)
-                    .gap(8.0)
-                    .justify_end()
-                    .child(
-                        Button::new("confirm-cancel", "Cancel")
-                            .variant(Variant::Outline)
-                            .size(
-                                t::button::ACTION_H,
-                                t::button::DIALOG_RADIUS,
-                                t::button::DIALOG_PAD_X,
-                            )
-                            .font(tx::BUTTON_SMALL)
-                            .build(fx)
-                            .on_press(|s: &mut AppState| s.cancel_confirm()),
-                    )
-                    .child(
-                        Button::new("confirm-ok", cf.confirm_label.clone())
-                            .variant(if cf.danger {
-                                Variant::Danger
-                            } else {
-                                Variant::Ink
-                            })
-                            .size(
-                                t::button::ACTION_H,
-                                t::button::DIALOG_RADIUS,
-                                t::button::DIALOG_PAD_X,
-                            )
-                            .font(tx::BUTTON_SMALL)
-                            .build(fx)
-                            .autofocus()
-                            .on_press(|s: &mut AppState| s.confirm()),
-                    ),
-            ),
-        shadow::MODAL,
-    );
-    let spec = ModalSpec::dialog("confirm", m::CONFIRM_W, "SHT-42", overlay::SCRIM);
-    modal(&spec, card, window, fx, |s: &mut AppState, _| {
-        s.cancel_confirm()
-    })
+    crate::ui::confirm::dialog(
+        cf,
+        Focus::Confirm,
+        fx,
+        window,
+        |s: &mut AppState, _: &mut Tx| s.cancel_confirm(),
+        |s: &mut AppState, _: &mut Tx| s.confirm(),
+    )
 }
 
 // --- Cropper -----------------------------------------------------------------------------------------

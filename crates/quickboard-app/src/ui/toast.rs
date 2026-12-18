@@ -1,9 +1,10 @@
 //! Toasts (`Toast.tsx`, GLB-02 to GLB-04): white pills that rise from the bottom centre, stack 8
 //! apart, and leave after 2.2 s; at most three at once (a fourth pushes out the oldest).
 //!
-//! Keep a [`Toasts`] in state, [`Toasts::push`] from any handler, call [`Toasts::poll`] from the
-//! app's poll (it starts each toast's clock and retires expired ones), and add
-//! [`Toasts::view`] at the window root.
+//! The app has one stack, `AppState::toasts`: the board and Settings push to it
+//! (`AppState::toast`). The board's poll runs [`Toasts::poll`] (it starts each toast's
+//! clock and retires expired ones), and the main window draws [`Toasts::view`] over every other
+//! layer.
 
 use quickboard_theme::board::{icon as ic, ink, text as tx, toast as t};
 use quickboard_theme::color as c;
@@ -112,6 +113,7 @@ impl Toasts {
             .key("toasts")
             .role("status")
             .label("Notifications")
+            .live_region(rune::LiveRegion::Polite)
             .pin(Some(0.0), None, Some(0.0), Some(t::BOTTOM))
             .gap(t::STACK_GAP)
             .items_center();

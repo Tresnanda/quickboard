@@ -20,9 +20,10 @@ use rune::{
 
 use super::beat;
 use crate::motion::{Motion, PartMotion};
-use crate::settings::kit::{self, handler, Site};
 use crate::state::AppState;
 use crate::style::{color, font, icon, shadow as with_shadow};
+use crate::ui::switch::{self, Site};
+use crate::ui::{handler, Handler};
 
 /// The Save beat's fields.
 pub const NAME_KEY: &str = "onb-name";
@@ -58,12 +59,12 @@ fn seq(name: &str, motion: Motion, build: impl FnOnce() -> Vec<Beat>) -> &'stati
         .or_insert_with(|| Box::leak(build().into_boxed_slice()))
 }
 
-pub use crate::settings::kit::Feel;
+pub use crate::ui::Fx;
 
 // --- Shared with the recovery screen ----------------------------------------------------------
 
 /// The static backdrop and the radial highlight (ONB-04 breathes unless reduced).
-pub fn backdrop(feel: Feel, ambient: bool) -> Vec<El> {
+pub fn backdrop(feel: Fx, ambient: bool) -> Vec<El> {
     let stops: Vec<(f32, rune::Color)> =
         p::BACKDROP.iter().map(|(at, c)| (*at, color(*c))).collect();
     let base = el()
@@ -99,7 +100,7 @@ pub fn backdrop(feel: Feel, ambient: bool) -> Vec<El> {
 
 /// The drifting orbs (ONB-02, parallax ONB-03) and the light sweep (ONB-05): not drawn under
 /// reduced motion.
-fn ambient(s: &AppState, feel: Feel, size: (f32, f32)) -> Vec<El> {
+fn ambient(s: &AppState, feel: Fx, size: (f32, f32)) -> Vec<El> {
     if feel.reduced {
         return Vec::new();
     }
@@ -204,7 +205,7 @@ pub fn glow(size: f32, alpha: f32) -> El {
 }
 
 /// Skip / Quit, top right (ONB-06): hover grows to 1.04 over a black/5 fill, press 0.94.
-pub fn corner_button(key: &str, label: &str, feel: Feel, press: kit::Handler) -> El {
+pub fn corner_button(key: &str, label: &str, feel: Fx, press: Handler) -> El {
     let part = feel.motion.part("ONB-06", 0);
     let hover_fill = feel.motion.part("ONB-06", 1);
     let mut b = row()
@@ -239,8 +240,8 @@ pub fn primary_button(
     key: &str,
     label: &str,
     arrow: bool,
-    feel: Feel,
-    press: kit::Handler,
+    feel: Fx,
+    press: Handler,
 ) -> El {
     let settle = feel.motion.part("ONB-12", 0);
     let hovered = s.onboarding.hover.as_deref() == Some(key);
@@ -297,7 +298,7 @@ pub fn overlay(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
     if !s.onboarding_visible() {
         return None;
     }
-    let feel = Feel::of(s, cx);
+    let feel = Fx::new(s, cx);
     let size = cx.window_size();
     let o = &s.onboarding;
     let enter = feel.motion.part("ONB-01", 0);
@@ -354,7 +355,7 @@ pub fn overlay(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
 }
 
 /// "← Back" (ONB-07): bottom left; hover nudges it 2 pt left and darkens it.
-fn back_button(s: &AppState, feel: Feel) -> El {
+fn back_button(s: &AppState, feel: Fx) -> El {
     let nudge = feel.motion.part("ONB-07", 0);
     let fade = feel.motion.part("ONB-07", 1);
     let hovered = s.onboarding.hover.as_deref() == Some("onb-back");
@@ -382,7 +383,7 @@ fn back_button(s: &AppState, feel: Feel) -> El {
 }
 
 /// The progress dots (ONB-08): the current one stretches to 24 pt and turns ink.
-fn dots(current: usize, feel: Feel) -> El {
+fn dots(current: usize, feel: Fx) -> El {
     let settle = feel.motion.part("ONB-08", 0).enter_spring();
     let mut r = row()
         .key("onb-dots")
@@ -407,7 +408,7 @@ fn dots(current: usize, feel: Feel) -> El {
 
 /// The current beat, remounted on every change so it zooms through (ONB-09): the old beat
 /// leaves at 1.14 while fading, then the new one comes in from 0.86.
-fn beat_el(s: &AppState, feel: Feel) -> El {
+fn beat_el(s: &AppState, feel: Fx) -> El {
     let o = &s.onboarding;
     let out = feel.motion.part("ONB-09", 0);
     let incoming = feel.motion.part("ONB-09", 1);
@@ -438,7 +439,7 @@ fn beat_el(s: &AppState, feel: Feel) -> El {
 
 struct Builder<'a> {
     s: &'a AppState,
-    feel: Feel,
+    feel: Fx,
     /// Seconds the beat waits for the old one's exit.
     wait: f32,
 }
@@ -510,7 +511,7 @@ impl Builder<'_> {
         e
     }
 
-    fn primary(&self, key: &str, label: &str, press: kit::Handler) -> El {
+    fn primary(&self, key: &str, label: &str, press: Handler) -> El {
         primary_button(self.s, key, label, true, self.feel, press).mt(t::PRIMARY_TOP)
     }
 
@@ -959,7 +960,7 @@ impl Builder<'_> {
             .enter_delay(pop.delay)
     }
 
-    fn link(&self, key: &str, label: &str, strong: bool, press: kit::Handler) -> El {
+    fn link(&self, key: &str, label: &str, strong: bool, press: Handler) -> El {
         let fade = self.feel.motion.part("ONB-07", 1);
         let ink = if strong { p::VIOLET } else { p::QUIET };
         let press = press.clone();
@@ -1207,20 +1208,18 @@ impl Builder<'_> {
             }
             b
         };
-        let login_switch = kit::switch(
+        let login_switch = switch::control(
             "onb-launch-at-login",
             "Launch with your Mac",
             login,
-            literal::SUCCESS_INK,
             Site::Onboarding,
             self.feel,
             handler(move |s, _| s.settings_set_login_item(!login)),
         );
-        let clip_switch = kit::switch(
+        let clip_switch = switch::control(
             "onb-clipboard-history",
             "Remember what you copy",
             clip,
-            literal::SUCCESS_INK,
             Site::Onboarding,
             self.feel,
             handler(move |s, _| s.set_setting(crate::settings::Setting::ClipboardHistory(!clip))),
