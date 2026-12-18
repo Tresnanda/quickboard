@@ -47,7 +47,10 @@ for clean distribution to others you'd need an Apple Developer ID + notarization
    ```
    The script sets the signing env vars, runs `pnpm tauri build`, then writes
    `release/latest.json` + copies the `.app.tar.gz` (the update payload) and the
-   `.dmg` (for fresh installs).
+   `.dmg` (for fresh installs). The repo is a Cargo workspace (`quickboard-core`
+   + `src-tauri`), so the bundles come from the workspace target dir,
+   `target/release/bundle/` at the repo root (not `src-tauri/target/`); the
+   script asks `cargo metadata` for it, so `CARGO_TARGET_DIR` is honoured too.
 3. **Publish** (if you didn't use `--publish`): create a GitHub Release tagged
    `v<version>`, mark it **Latest**, and upload the three files from `./release/`
    (`latest.json`, `*.app.tar.gz`, `*.dmg`).

@@ -35,10 +35,46 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # Cargo workspace at the repo root: one shared target dir for
+      # quickboard-core and the Tauri app.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: ". -> target"
 
-      - name: Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Rust tests (workspace)
+        run: cargo test --workspace --locked
+
+  # quickboard-core must stay UI- and OS-free, so it is also built, linted and
+  # tested on Linux, where the Tauri app can't build.
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Format
+        run: cargo fmt -p quickboard-core --check
+
+      - name: Clippy
+        run: cargo clippy -p quickboard-core --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test -p quickboard-core --locked
+
+      - name: No UI or macOS dependencies in core
+        run: |
+          if cargo tree -p quickboard-core -e normal --prefix none | grep -Ei '^(tauri|objc2|enigo|robius|keyring|wry|tao)[- ]'; then
+            echo "quickboard-core must not depend on UI or platform crates" >&2
+            exit 1
+          fi
