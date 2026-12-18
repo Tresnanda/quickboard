@@ -30,9 +30,70 @@ use aes_gcm::{
     Aes256Gcm, Key, Nonce,
 };
 use rand::RngCore;
+use std::fmt;
 
 /// A 256-bit (32-byte) symmetric data-encryption key.
-pub type DataKey = [u8; 32];
+///
+/// Not `Copy` and not `Clone`: every copy of the key is one more place it
+/// lingers in memory, so it moves or is lent by reference, and its bytes are
+/// wiped when it is dropped. `Debug` never prints the bytes.
+pub struct DataKey([u8; 32]);
+
+impl DataKey {
+    pub const LEN: usize = 32;
+
+    /// Take ownership of raw key bytes. The caller should wipe its own copy.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        DataKey(bytes)
+    }
+
+    /// The key from a slice of exactly 32 bytes.
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::LEN {
+            return None;
+        }
+        let mut k = DataKey([0u8; 32]);
+        k.0.copy_from_slice(bytes);
+        Some(k)
+    }
+
+    /// The raw bytes, for a key provider to persist.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// An explicit second copy (also wiped on drop). Only for a holder that
+    /// must own the key while the original stays with its owner.
+    pub(crate) fn duplicate(&self) -> DataKey {
+        DataKey(self.0)
+    }
+}
+
+impl Drop for DataKey {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.0.zeroize();
+    }
+}
+
+impl fmt::Debug for DataKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DataKey(..)")
+    }
+}
+
+impl PartialEq for DataKey {
+    /// Constant-time comparison.
+    fn eq(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+    }
+}
+
+impl Eq for DataKey {}
 
 /// The format version written into every header and bound into every AAD.
 pub const FORMAT_VERSION: u8 = 2;
@@ -45,8 +106,8 @@ const FIELD_HEADER_LEN: usize = 3 + 1 + KeyId::LEN;
 
 /// Generate a fresh random 256-bit key from the OS CSPRNG.
 pub fn new_key() -> DataKey {
-    let mut k = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut k);
+    let mut k = DataKey([0u8; 32]);
+    rand::thread_rng().fill_bytes(&mut k.0);
     k
 }
 
@@ -149,7 +210,7 @@ pub mod field {
 }
 
 pub(crate) fn cipher(key: &DataKey) -> Aes256Gcm {
-    Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key))
+    Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key.0))
 }
 
 pub(crate) fn random_nonce() -> [u8; NONCE_LEN] {

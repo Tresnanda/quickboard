@@ -902,7 +902,7 @@ impl Core {
     }
 
     /// Put a Shelf entry's text (or its Item's, gated) on the pasteboard,
-    /// skipped by history.
+    /// skipped by history. An Item entry records a use of its Item.
     pub fn copy_tray_entry(
         &self,
         id: &str,
@@ -910,6 +910,13 @@ impl Core {
         pb: &dyn Pasteboard,
     ) -> Result<(), String> {
         let v = zeroize::Zeroizing::new(self.tray_entry_text(id, auth)?);
-        self.write_text_to_pasteboard(pb, &v)
+        self.write_text_to_pasteboard(pb, &v)?;
+        if let (EntryKind::Item, Some(item)) = {
+            let (kind, item_id, _) = self.store().tray_entry(id)?;
+            (kind, item_id)
+        } {
+            self.record_use(&item);
+        }
+        Ok(())
     }
 }

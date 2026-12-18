@@ -488,12 +488,28 @@ impl Store {
         tx.commit().map_err(sql)
     }
 
+    /// Stamp a live Item as used at `now`: `last_used_at` and `use_count`.
+    /// Not an edit, so `updated_at` stays.
+    pub(crate) fn record_use(&self, id: &str, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE items SET last_used_at=?1, use_count=use_count+1 \
+                 WHERE id=?2 AND deleted_at IS NULL",
+                params![now, id],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// Edit an Item. `value` replaces a text Item's body (ignored for files).
+    /// `authorized` says the Confidential gate passed; a Confidential item is
+    /// refused without it (see `Core::update_item`).
     ///
     /// Every ciphertext is bound to the confidential flag, so changing it
     /// re-encrypts the label, body or file metadata, and the blob. A new blob
     /// is written under a new name and swapped in by the commit; the caller
     /// deletes the returned old blob name afterwards.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_item(
         &self,
         id: &str,
@@ -502,8 +518,12 @@ impl Store {
         environment: &str,
         confidential: bool,
         value: Option<&str>,
+        authorized: bool,
     ) -> Result<Option<String>, String> {
         let row = self.row(id)?;
+        if row.confidential && !authorized {
+            return Err(format!("item {id} is confidential: unlock it to edit"));
+        }
         let kind = aad_kind(&row.kind);
         let nb = |f| Binding::item(id, f, confidential, kind);
         let label_ct = self.s.seal(&nb(field::LABEL), label.as_bytes())?;

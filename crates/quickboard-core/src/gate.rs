@@ -9,6 +9,12 @@ use crate::platform::Authorizer;
 /// "quickboard is trying to <reason>").
 pub const UNLOCK_REASON: &str = "Unlock your confidential items";
 
+/// The reason shown before a Confidential item is edited or made ordinary.
+pub const EDIT_REASON: &str = "Change a confidential item";
+
+/// The reason shown before a recovery key is made and shown.
+pub const RECOVERY_REASON: &str = "Show your recovery key";
+
 /// Release the value only after `auth` succeeds. A non-confidential item never
 /// prompts. The error string is the authorizer's message, unchanged, because
 /// the UI tells a deliberate cancel apart by its text.

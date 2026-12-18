@@ -13,7 +13,7 @@ use crate::blobs::{self, BlobReader};
 use crate::crypto::{open, seal, Binding, DataKey, KeyId};
 
 pub(crate) struct Sealer {
-    key: Zeroizing<DataKey>,
+    key: DataKey,
     key_id: KeyId,
     blob_dir: PathBuf,
 }
@@ -26,7 +26,7 @@ pub(crate) fn owner(table: &str, id: &str) -> String {
 impl Sealer {
     pub(crate) fn new(key: DataKey, key_id: KeyId, blob_dir: PathBuf) -> Self {
         Sealer {
-            key: Zeroizing::new(key),
+            key,
             key_id,
             blob_dir,
         }

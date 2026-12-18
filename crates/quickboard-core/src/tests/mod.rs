@@ -5,6 +5,7 @@
 mod appearance;
 mod backup;
 mod clips;
+mod edit_gate;
 mod events;
 mod files;
 mod import;
@@ -12,6 +13,10 @@ mod items;
 mod keys;
 mod migration;
 mod plaintext;
+mod quarantine;
+mod recency;
+mod recovery;
+mod retention;
 mod settings;
 mod tamper;
 mod taxonomy;
@@ -65,6 +70,11 @@ impl Env {
 
     pub fn open(&self) -> Core {
         self.try_open().unwrap()
+    }
+
+    /// Open as if the clock read `now` (ms).
+    pub fn try_open_at(&self, now: i64) -> Result<Core, OpenError> {
+        Core::open_at(self.paths(), &self.keys, now)
     }
 
     /// A second connection to the database, as an attacker or a test would

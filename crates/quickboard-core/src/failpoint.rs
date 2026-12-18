@@ -3,7 +3,9 @@
 //! A test arms one named point on its own thread; the next time core passes
 //! that point it fails with a "simulated crash" error. Code that cleans up on
 //! error leaves a simulated crash alone, so the test sees exactly what a
-//! process death at that point would leave on disk.
+//! process death at that point would leave on disk. [`arm_failure`] instead
+//! makes the point fail like an ordinary error (a full disk, say), so the
+//! cleanup runs.
 
 use std::io;
 
@@ -22,16 +24,24 @@ pub(crate) const TRAY_COMMIT_MID: &str = "tray_commit.mid";
 pub(crate) const IMPORT_MID: &str = "import.mid";
 
 const CRASH: &str = "simulated crash at ";
+#[cfg(test)]
+const FAILURE: &str = "simulated failure at ";
 
 #[cfg(test)]
 thread_local! {
-    static ARMED: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+    static ARMED: std::cell::RefCell<Option<(&'static str, bool)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Arm `point` for the current thread until [`disarm`] or it fires.
 #[cfg(test)]
 pub(crate) fn arm(point: &'static str) {
-    ARMED.with(|a| *a.borrow_mut() = Some(point));
+    ARMED.with(|a| *a.borrow_mut() = Some((point, true)));
+}
+
+/// Arm `point` to fail with an ordinary (non-crash) error.
+#[cfg(test)]
+pub(crate) fn arm_failure(point: &'static str) {
+    ARMED.with(|a| *a.borrow_mut() = Some((point, false)));
 }
 
 #[cfg(test)]
@@ -45,15 +55,18 @@ pub(crate) fn hit(point: &'static str) -> io::Result<()> {
     {
         let fire = ARMED.with(|a| {
             let mut a = a.borrow_mut();
-            if *a == Some(point) {
-                *a = None;
-                true
-            } else {
-                false
+            match *a {
+                Some((p, crash)) if p == point => {
+                    *a = None;
+                    Some(crash)
+                }
+                _ => None,
             }
         });
-        if fire {
-            return Err(io::Error::other(format!("{CRASH}{point}")));
+        match fire {
+            Some(true) => return Err(io::Error::other(format!("{CRASH}{point}"))),
+            Some(false) => return Err(io::Error::other(format!("{FAILURE}{point}"))),
+            None => {}
         }
     }
     let _ = point;

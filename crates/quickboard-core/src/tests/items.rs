@@ -70,8 +70,16 @@ fn pin_update_and_delete() {
     core.set_pinned(&id, true).unwrap();
     assert!(core.list_items().unwrap()[0].pinned);
 
-    core.update_item(&id, "Car plate", "Car", "Work", false, Some("B9999ABC"))
-        .unwrap();
+    core.update_item(
+        &id,
+        "Car plate",
+        "Car",
+        "Work",
+        false,
+        Some("B9999ABC"),
+        &FakeAuth::allow(),
+    )
+    .unwrap();
     let it = &core.list_items().unwrap()[0];
     assert_eq!(
         (
@@ -87,7 +95,7 @@ fn pin_update_and_delete() {
     );
 
     // Keeping the body (None) keeps the value.
-    core.update_item(&id, "Plate", "Car", "Work", false, None)
+    core.update_item(&id, "Plate", "Car", "Work", false, None, &FakeAuth::allow())
         .unwrap();
     assert_eq!(
         core.get_text_value(&id, &FakeAuth::allow()).unwrap(),
@@ -107,8 +115,16 @@ fn changing_the_confidential_flag_re_encrypts_text() {
     let id = core
         .add_text_item("PIN", "Bank", "Personal", false, "1234")
         .unwrap();
-    core.update_item(&id, "PIN", "Bank", "Personal", true, None)
-        .unwrap();
+    core.update_item(
+        &id,
+        "PIN",
+        "Bank",
+        "Personal",
+        true,
+        None,
+        &FakeAuth::allow(),
+    )
+    .unwrap();
     let deny = FakeAuth::deny("no");
     assert!(core.get_text_value(&id, &deny).is_err());
     assert_eq!(
@@ -117,8 +133,16 @@ fn changing_the_confidential_flag_re_encrypts_text() {
     );
     assert_eq!(core.list_items().unwrap()[0].label, "PIN");
 
-    core.update_item(&id, "PIN", "Bank", "Personal", false, None)
-        .unwrap();
+    core.update_item(
+        &id,
+        "PIN",
+        "Bank",
+        "Personal",
+        false,
+        None,
+        &FakeAuth::allow(),
+    )
+    .unwrap();
     assert_eq!(core.get_text_value(&id, &deny).unwrap(), "1234");
 }
 
@@ -137,8 +161,16 @@ fn changing_the_confidential_flag_re_encrypts_the_file_and_drops_the_old_blob() 
     let first = names(&env.blobs());
     assert_eq!(first.len(), 1);
 
-    core.update_item(&id, "Scan", "Docs", "Personal", true, None)
-        .unwrap();
+    core.update_item(
+        &id,
+        "Scan",
+        "Docs",
+        "Personal",
+        true,
+        None,
+        &FakeAuth::allow(),
+    )
+    .unwrap();
     let second = names(&env.blobs());
     assert_eq!(second.len(), 1, "the old blob is removed after the commit");
     assert_ne!(first, second);
@@ -153,8 +185,16 @@ fn changing_the_confidential_flag_re_encrypts_the_file_and_drops_the_old_blob() 
         super::pattern(9, 150_000)
     );
 
-    core.update_item(&id, "Scan", "Docs", "Personal", false, None)
-        .unwrap();
+    core.update_item(
+        &id,
+        "Scan",
+        "Docs",
+        "Personal",
+        false,
+        None,
+        &FakeAuth::allow(),
+    )
+    .unwrap();
     assert_eq!(
         core.list_items().unwrap()[0].mime.as_deref(),
         Some("image/png")

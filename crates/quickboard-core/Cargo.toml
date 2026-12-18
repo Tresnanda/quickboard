@@ -28,6 +28,11 @@ uuid = { version = "=1.10.0", features = ["v4"] }
 # Wipes the DEK from memory when the store that holds it is dropped.
 zeroize = "=1.9.0"
 
+# Recovery key: Argon2id turns the recovery code into the key that wraps the
+# DEK. Pure Rust; only the raw KDF (no password-hash/PHC strings, no OS RNG:
+# salts come from `rand`).
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+
 # Clip thumbnails: decode a captured PNG row by row and encode a small one.
 # Already in the workspace lockfile (via Tauri); pure Rust.
 png = "=0.17.16"

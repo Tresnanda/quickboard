@@ -11,7 +11,7 @@ use crate::platform::{
 /// A key store held in memory. Counts writes so tests can prove a key was, or
 /// was not, minted.
 pub struct MemKeys {
-    key: RefCell<Option<DataKey>>,
+    key: RefCell<Option<[u8; 32]>>,
     load_error: Option<KeyError>,
     store_error: Option<KeyError>,
     store_calls: Cell<u32>,
@@ -27,7 +27,7 @@ impl MemKeys {
         }
     }
 
-    pub fn with_key(key: DataKey) -> Self {
+    pub fn with_key(key: [u8; 32]) -> Self {
         let keys = Self::empty();
         *keys.key.borrow_mut() = Some(key);
         keys
@@ -46,7 +46,7 @@ impl MemKeys {
         self
     }
 
-    pub fn stored(&self) -> Option<DataKey> {
+    pub fn stored(&self) -> Option<[u8; 32]> {
         *self.key.borrow()
     }
 
@@ -59,7 +59,7 @@ impl KeyProvider for MemKeys {
     fn load(&self) -> Result<Option<DataKey>, KeyError> {
         match &self.load_error {
             Some(e) => Err(e.clone()),
-            None => Ok(*self.key.borrow()),
+            None => Ok(self.key.borrow().map(DataKey::from_bytes)),
         }
     }
 
@@ -68,7 +68,7 @@ impl KeyProvider for MemKeys {
         if let Some(e) = &self.store_error {
             return Err(e.clone());
         }
-        *self.key.borrow_mut() = Some(*key);
+        *self.key.borrow_mut() = Some(*key.as_bytes());
         Ok(())
     }
 }

@@ -155,7 +155,7 @@ fn user_version(db: &Path) -> i64 {
 /// The data folder is still a readable v0.2.5 folder: schema 0, ten rows,
 /// every v1 body, blob and the clips file decrypt under the old key.
 fn assert_still_v025(env: &Env) {
-    let key = fixture_key();
+    let key = crate::crypto::DataKey::from_bytes(fixture_key());
     let db = env.db();
     assert_eq!(user_version(&env.data().join("quickboard.db")), 0);
     let bodies: Vec<(String, String, Vec<u8>)> = db
@@ -207,9 +207,9 @@ fn the_v025_fixture_migrates_fully() {
     assert_eq!(n, 10);
     assert_eq!(user_version(&snap.join("quickboard.db")), 0);
 
-    // The live database is v3, in WAL mode, with no plaintext labels.
+    // The live database is v4, in WAL mode, with no plaintext labels.
     drop(core);
-    assert_eq!(user_version(&env.data().join("quickboard.db")), 3);
+    assert_eq!(user_version(&env.data().join("quickboard.db")), 4);
     let mode: String = env
         .db()
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -232,8 +232,9 @@ fn the_v025_fixture_migrates_fully() {
 #[test]
 fn a_failed_migration_leaves_the_original_untouched() {
     let env = fixture_env();
-    // Corrupt the largest file's blob: the migration fails part-way through
-    // re-encrypting files, after others were already written.
+    // Corrupt the largest file's blob (so a quarantine is under way too),
+    // then make the migration itself fail just before its commit, after
+    // every new file was written.
     let big = manifest()["items"]
         .as_array()
         .unwrap()
@@ -249,20 +250,26 @@ fn a_failed_migration_leaves_the_original_untouched() {
     std::fs::write(&big_path, &bytes).unwrap();
     let before = tree(&env.data());
 
+    failpoint::arm_failure(failpoint::MIGRATE_BEFORE_COMMIT);
     let err = env.try_open().err().expect("migration must fail");
+    failpoint::disarm();
     let OpenError::Migration {
         from, to, backup, ..
     } = &err
     else {
         panic!("expected a migration error, got {err}");
     };
-    assert_eq!((*from, *to), (0, 3));
+    assert_eq!((*from, *to), (0, 4));
     assert!(backup.as_ref().unwrap().exists(), "the snapshot is kept");
     assert!(err.to_string().contains("left as it was"));
     assert_eq!(
         tree(&env.data()),
         before,
         "the original folder is byte-for-byte unchanged"
+    );
+    assert!(
+        !env.data().join("quarantine").exists(),
+        "nothing stays quarantined"
     );
 
     // With the blob repaired, the next launch migrates everything.
@@ -373,7 +380,7 @@ fn a_fresh_folder_needs_no_snapshot() {
     let env = Env::new();
     env.open();
     assert!(backups(&env).is_empty());
-    assert_eq!(user_version(&env.data().join("quickboard.db")), 3);
+    assert_eq!(user_version(&env.data().join("quickboard.db")), 4);
 }
 
 // ---------------------------------------------------------------------------
@@ -476,7 +483,7 @@ fn a_crash_before_the_v3_commit_leaves_v2_and_its_files_readable() {
         let err = env.try_open().err().expect("simulated crash");
         failpoint::disarm();
         assert!(
-            matches!(err, OpenError::Migration { from: 0, to: 3, .. }),
+            matches!(err, OpenError::Migration { from: 0, to: 4, .. }),
             "{err}"
         );
         assert_eq!(user_version(&env.data().join("quickboard.db")), 2);
@@ -510,7 +517,7 @@ fn a_crash_after_the_v3_commit_deletes_the_plaintext_on_the_next_open() {
 }
 
 #[test]
-fn an_unreadable_v2_history_is_set_aside_and_the_upgrade_goes_on() {
+fn an_unreadable_v2_history_is_quarantined_and_the_upgrade_goes_on() {
     let env = full_fixture_env();
     failpoint::arm(failpoint::MIGRATE3_AFTER_FILES);
     assert!(env.try_open().is_err());
@@ -520,11 +527,20 @@ fn an_unreadable_v2_history_is_set_aside_and_the_upgrade_goes_on() {
 
     let core = env.open();
     assert!(core.list_clips().unwrap().is_empty());
-    let aside: Vec<_> = names(&env.data())
+    assert!(!env.data().join("clips.enc").exists());
+    let q = env.data().join("quarantine");
+    let folders = names(&q);
+    assert_eq!(folders.len(), 1, "{folders:?}");
+    assert!(folders[0].ends_with("-v2-v3"), "{folders:?}");
+    let copies: Vec<_> = names(&q.join(&folders[0]))
         .into_iter()
-        .filter(|n| n.starts_with("clips.enc.corrupt-"))
+        .filter(|n| n.ends_with(".clips"))
         .collect();
-    assert_eq!(aside.len(), 1);
-    assert_eq!(std::fs::read(env.data().join(&aside[0])).unwrap(), garbage);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(
+        std::fs::read(q.join(&folders[0]).join(&copies[0])).unwrap(),
+        garbage
+    );
+    assert_eq!(core.quarantine_notice().unwrap().count, 1);
     assert_eq!(core.list_items().unwrap().len(), 10);
 }

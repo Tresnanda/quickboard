@@ -16,12 +16,15 @@ use crate::blobs::BlobReader;
 use crate::clips::{ClipLimits, ClipWatch};
 use crate::crypto::new_key;
 use crate::events::{Change, Listener};
-use crate::gate::gate_confidential;
+use crate::fsutil::now_ms;
+use crate::gate::{gate_confidential, EDIT_REASON, RECOVERY_REASON};
 use crate::kv::{Flags, FlagsPatch, Profile, ProfilePatch, Settings, SettingsPatch};
 use crate::migrate::{self, DbError};
 use crate::mime::mime_guess_from_name;
 use crate::model::{FileInfo, Item, Kind};
 use crate::platform::{Authorizer, KeyError, KeyProvider, Pasteboard};
+use crate::quarantine::{self, QuarantineNotice};
+use crate::recovery::{self, RecoveryError, RecoveryStatus};
 use crate::seal::Sealer;
 use crate::staging;
 use crate::store::Store;
@@ -56,8 +59,8 @@ pub enum OpenError {
     /// value). Nothing was read or written.
     Key(KeyError),
     /// The key provider has no DEK, but the data folder holds data: the key
-    /// was lost, not a first run. No key was minted; restoring needs the old
-    /// key or (M1d) the recovery key.
+    /// was lost, not a first run. No key was minted; restore the old key or
+    /// use the recovery key ([`Core::restore_from_recovery_key`]).
     Recovery,
     /// The DEK does not open this data (key check failed). Nothing was written.
     WrongKey,
@@ -83,8 +86,8 @@ impl fmt::Display for OpenError {
             OpenError::Recovery => f.write_str(
                 "Quickboard's encryption key is missing from the keychain, but this Mac \
                  has Quickboard data. No new key was created and your data is untouched. \
-                 Restore the keychain entry (or use your recovery key, once available) and \
-                 reopen Quickboard.",
+                 Enter your recovery key, or restore the keychain entry, and reopen \
+                 Quickboard.",
             ),
             OpenError::WrongKey => f.write_str(
                 "The encryption key in the keychain does not open your Quickboard data. \
@@ -170,9 +173,20 @@ impl Core {
     ///    and migrate to the current format, finish interrupted file swaps.
     /// 4. Purge removed clips and Tray entries, sweep orphan blobs and
     ///    leftover drag-out temp files.
+    /// 5. Delete the snapshot of a successful migration once it is 14 days
+    ///    old; finish quarantine folders a crash left.
     pub fn open(paths: Paths, keys: &dyn KeyProvider) -> Result<Core, OpenError> {
+        Core::open_at(paths, keys, now_ms())
+    }
+
+    /// [`Core::open`] with the current time given, for snapshot retention.
+    pub(crate) fn open_at(
+        paths: Paths,
+        keys: &dyn KeyProvider,
+        now: i64,
+    ) -> Result<Core, OpenError> {
         let had_data = migrate::has_data(&paths.data_dir).map_err(OpenError::Store)?;
-        let key = Zeroizing::new(match keys.load()? {
+        let key = match keys.load()? {
             Some(k) => k,
             None if had_data => return Err(OpenError::Recovery),
             None => {
@@ -180,12 +194,12 @@ impl Core {
                 keys.store(&k)?;
                 k
             }
-        });
+        };
         std::fs::create_dir_all(&paths.data_dir).map_err(OpenError::DataDir)?;
-        let (conn, key_id) = migrate::open_db(&paths, &key, had_data)?;
+        let (conn, key_id) = migrate::open_db(&paths, &key, had_data, now)?;
         let store = Store::new(
             conn,
-            Sealer::new(*key, key_id, paths.data_dir.join(migrate::BLOB_DIR)),
+            Sealer::new(key, key_id, paths.data_dir.join(migrate::BLOB_DIR)),
         );
         let history = store
             .settings()
@@ -322,6 +336,12 @@ impl Core {
 
     /// Edit an Item; `value` re-encrypts the body of a text Item. Changing the
     /// confidential flag re-encrypts every field and the file blob.
+    ///
+    /// SECURITY: editing a Confidential item, clearing its flag included, goes
+    /// through `auth` first (the store lock is released while it prompts). A
+    /// denied prompt changes nothing. Marking an item Confidential never
+    /// prompts.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_item(
         &self,
         id: &str,
@@ -330,11 +350,24 @@ impl Core {
         environment: &str,
         confidential: bool,
         value: Option<&str>,
+        auth: &dyn Authorizer,
     ) -> Result<(), String> {
+        let was_confidential = self.store().is_confidential(id)?;
+        if was_confidential {
+            auth.authorize(EDIT_REASON).map_err(|e| e.to_string())?;
+        }
         {
             let store = self.store();
-            let old_blob =
-                store.update_item(id, label, category, environment, confidential, value)?;
+            // Refuses if the item became Confidential while `auth` prompted.
+            let old_blob = store.update_item(
+                id,
+                label,
+                category,
+                environment,
+                confidential,
+                value,
+                was_confidential,
+            )?;
             // Committed; a failed delete leaves an orphan for the next sweep.
             store.s.delete_blobs(old_blob.iter());
         }
@@ -566,7 +599,8 @@ impl Core {
     }
 
     /// Put an Item on the pasteboard (gated): a text Item's value, or an
-    /// image file's image. History skips the write.
+    /// image file's image. History skips the write. Records a use: every
+    /// copy and paste of an Item goes through here.
     pub fn copy_item(
         &self,
         id: &str,
@@ -577,22 +611,103 @@ impl Core {
         match kind {
             Kind::Text => {
                 let v = Zeroizing::new(self.get_text_value(id, auth)?);
-                self.write_text_to_pasteboard(pb, &v)
+                self.write_text_to_pasteboard(pb, &v)?;
             }
             Kind::File => {
                 let bytes = Zeroizing::new(self.read_image(id, auth)?);
-                self.write_image_to_pasteboard(pb, &bytes)
+                self.write_image_to_pasteboard(pb, &bytes)?;
             }
         }
+        self.record_use(id);
+        Ok(())
     }
 
     /// Decrypt a file Item into `<temp>/quickboard-drag/<filename>` for
     /// drag-out and return that path. Streams; never holds the whole file.
     /// Release it with [`Core::release_drag_files`] when the drag ends.
+    /// Records a use.
     pub fn file_to_temp(&self, id: &str, auth: &dyn Authorizer) -> Result<String, String> {
         let (info, mut reader) = self.open_file(id, auth)?;
-        self.write_drag_file(&info.filename, &mut reader)
-            .map_err(|e| format!("item {id}: {e}"))
+        let path = self
+            .write_drag_file(&info.filename, &mut reader)
+            .map_err(|e| format!("item {id}: {e}"))?;
+        self.record_use(id);
+        Ok(path)
+    }
+
+    /// Stamp an Item as used now (last used, use count), after a successful
+    /// copy, paste or drag-out. "Most recent" on the board sorts by this.
+    /// Best-effort: the egress already happened, so a failed stamp is not an
+    /// error for the caller.
+    pub(crate) fn record_use(&self, id: &str) {
+        if self.store().record_use(id, now_ms()).is_ok() {
+            self.items_changed(&[id], false);
+        }
+    }
+
+    // --- Recovery key ------------------------------------------------------
+
+    /// Whether a recovery key exists and has been confirmed as saved.
+    pub fn recovery_status(&self) -> Result<RecoveryStatus, String> {
+        recovery::status(&self.store().conn)
+    }
+
+    /// Make a new recovery key (Touch ID first) and return its code, to be
+    /// shown once. Replaces any earlier key: the old code stops working. The
+    /// new one counts as saved only after [`Core::confirm_recovery_key`].
+    /// Slow (Argon2id); call it off the UI thread.
+    pub fn create_recovery_key(&self, auth: &dyn Authorizer) -> Result<String, String> {
+        auth.authorize(RECOVERY_REASON).map_err(|e| e.to_string())?;
+        let code = recovery::generate_code();
+        let canonical = recovery::parse_code(&code).map_err(|e| e.to_string())?;
+        // Derive outside the store lock, with a copy of the key that is wiped
+        // when this returns.
+        let (key, key_id) = {
+            let store = self.store();
+            (store.s.key().duplicate(), store.s.key_id())
+        };
+        let wrapped = recovery::wrap(&key, key_id, &canonical, &recovery::KdfParams::current())?;
+        recovery::store_wrapped(&self.store().conn, &wrapped, now_ms())?;
+        self.emit(Change::Settings);
+        Ok(code.to_string())
+    }
+
+    /// The user confirmed they saved the current recovery code.
+    pub fn confirm_recovery_key(&self) -> Result<RecoveryStatus, String> {
+        let status = {
+            let store = self.store();
+            if !recovery::mark_saved(&store.conn, now_ms())? {
+                return Err("there is no recovery key to confirm".into());
+            }
+            recovery::status(&store.conn)?
+        };
+        self.emit(Change::Settings);
+        Ok(status)
+    }
+
+    /// Restore access with a recovery code after [`OpenError::Recovery`]:
+    /// unwrap the DEK stored in `paths.data_dir`, prove it against the key
+    /// check and store it through `keys` (only when `keys` has no entry).
+    /// Writes nothing to the data folder; open the core again afterwards.
+    /// Slow (Argon2id); call it off the UI thread.
+    pub fn restore_from_recovery_key(
+        paths: &Paths,
+        keys: &dyn KeyProvider,
+        code: &str,
+    ) -> Result<(), RecoveryError> {
+        recovery::restore(&paths.data_dir, keys, code)
+    }
+
+    // --- Quarantine ----------------------------------------------------------
+
+    /// What migrations set aside that the user hasn't been told about.
+    pub fn quarantine_notice(&self) -> Option<QuarantineNotice> {
+        quarantine::notice(&self.paths.data_dir)
+    }
+
+    /// The notice was shown; don't show it again.
+    pub fn dismiss_quarantine_notice(&self) -> Result<(), String> {
+        quarantine::mark_seen(&self.paths.data_dir, now_ms())
     }
 
     // --- Drag-out temp files ----------------------------------------------

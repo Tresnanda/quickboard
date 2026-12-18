@@ -9,6 +9,8 @@
 //!   the webviews' localStorage.
 //! - `3`: format v3 ([`SCHEMA_V3`]): Environments, Categories, appearance,
 //!   clips, Tray and settings as encrypted tables; see [`to_v3`].
+//! - `4`: v3 plus the recovery key columns in `meta` and the `snapshots`
+//!   record ([`SCHEMA_V4`]).
 //!
 //! Before any pending migration runs on a folder that holds data, the whole
 //! folder is copied into a sibling `<folder>.backup-v<from>-<ms>` folder.
@@ -19,6 +21,16 @@
 //! imports (history, staged Tray files, clip captures) are deleted only after
 //! its commit, and again on every later open. See [`to_v2`] and [`to_v3`] for
 //! the crash-safety argument.
+//!
+//! A row, blob or history file a migration can't decrypt doesn't abort it: it
+//! is set aside in `quarantine/` ([`crate::quarantine`]) and the rest
+//! migrates. Only a failure of the migration itself (I/O, SQL) aborts, and
+//! then nothing has changed.
+//!
+//! Snapshot retention: a successful migration records its snapshot in
+//! `snapshots`; at the first open [`SNAPSHOT_KEEP_MS`] or more after that, the
+//! snapshot folder is deleted. Snapshots of failed migrations are never
+//! recorded, so never deleted automatically.
 
 use std::collections::HashSet;
 use std::io::Cursor;
@@ -32,6 +44,7 @@ use crate::failpoint;
 use crate::fsutil::{self, now_ms};
 use crate::history;
 use crate::legacy;
+use crate::quarantine::{self, raw_value, Quarantine};
 use crate::seal::Sealer;
 use crate::store::{file_content_type, FileMeta};
 use crate::Paths;
@@ -39,7 +52,9 @@ use crate::Paths;
 pub(crate) const DB_FILE: &str = "quickboard.db";
 pub(crate) const BLOB_DIR: &str = "blobs";
 /// The schema this build reads and writes.
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
+/// How long the snapshot of a successful migration is kept (14 days).
+pub(crate) const SNAPSHOT_KEEP_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// Where v0.2.5–v2 staged Tray files lived (plaintext), under the data dir.
 pub(crate) const LEGACY_STAGED_DIR: &str = "staged";
 /// Where v0.2.5–v2 parked clipboard image captures (plaintext), under temp.
@@ -174,6 +189,23 @@ CREATE TABLE tray_entries(
 );
 ";
 
+/// What format v4 adds to v3: the recovery key in `meta` (see
+/// [`crate::recovery`]) and the record of snapshots taken before successful
+/// migrations, which retention deletes after [`SNAPSHOT_KEEP_MS`].
+pub(crate) const SCHEMA_V4: &str = "
+ALTER TABLE meta ADD COLUMN recovery_salt BLOB;
+ALTER TABLE meta ADD COLUMN recovery_params TEXT;
+ALTER TABLE meta ADD COLUMN recovery_wrapped BLOB;
+ALTER TABLE meta ADD COLUMN recovery_created_at INTEGER;
+ALTER TABLE meta ADD COLUMN recovery_saved_at INTEGER;
+CREATE TABLE snapshots(
+  name TEXT PRIMARY KEY NOT NULL,
+  from_version INTEGER NOT NULL,
+  to_version INTEGER NOT NULL,
+  migrated_at INTEGER NOT NULL
+);
+";
+
 /// Why the database could not be brought up. Mapped onto
 /// [`crate::OpenError`] by `Core::open`.
 pub(crate) enum DbError {
@@ -197,7 +229,7 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool, String> {
         .map_err(sql)
 }
 
-fn column_exists(conn: &Connection, table: &str, col: &str) -> Result<bool, String> {
+pub(crate) fn column_exists(conn: &Connection, table: &str, col: &str) -> Result<bool, String> {
     conn.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")
         .and_then(|mut s| s.exists([table, col]))
         .map_err(sql)
@@ -278,6 +310,7 @@ pub(crate) fn open_db(
     paths: &Paths,
     key: &DataKey,
     had_data: bool,
+    now: i64,
 ) -> Result<(Connection, KeyId), DbError> {
     let data_dir = &paths.data_dir;
     let mut conn = Connection::open(data_dir.join(DB_FILE)).map_err(|e| DbError::Store(sql(e)))?;
@@ -302,6 +335,7 @@ pub(crate) fn open_db(
     if !key_ok {
         return Err(DbError::WrongKey);
     }
+    quarantine::settle(data_dir, from);
 
     if from < SCHEMA_VERSION {
         if from < 2 {
@@ -324,18 +358,25 @@ pub(crate) fn open_db(
         } else {
             None
         };
-        run_migrations(&mut conn, paths, key, from).map_err(|message| DbError::Migration {
+        run_migrations(&mut conn, paths, key, from, now).map_err(|message| DbError::Migration {
             from,
             to: SCHEMA_VERSION,
             message,
-            backup,
+            backup: backup.clone(),
         })?;
+        // Every migration committed. Record the snapshot for retention; a
+        // failure only means it is kept (the safe direction).
+        if let Some(b) = &backup {
+            let _ = record_snapshot(&conn, b, from, now);
+        }
         // Rebuild the file without the old pages. Not needed for correctness,
         // so a failure here is not a migration failure.
         let _ = conn.execute_batch("VACUUM;");
     }
 
     finish_v3(paths);
+    quarantine::settle(data_dir, SCHEMA_VERSION);
+    expire_snapshots(&conn, paths, now);
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(|e| DbError::Store(sql(e)))?;
     conn.pragma_update(None, "synchronous", "FULL")
@@ -346,7 +387,7 @@ pub(crate) fn open_db(
     Ok((conn, key_id))
 }
 
-fn read_meta(conn: &Connection) -> Result<(KeyId, Vec<u8>), String> {
+pub(crate) fn read_meta(conn: &Connection) -> Result<(KeyId, Vec<u8>), String> {
     let (id, check): (Vec<u8>, Vec<u8>) = conn
         .query_row("SELECT key_id, key_check FROM meta WHERE id=1", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -362,7 +403,7 @@ fn key_check_binding() -> Binding<'static> {
     Binding::standalone(field::KEY_CHECK)
 }
 
-fn verify_key_check(key: &DataKey, key_id: KeyId, check: &[u8]) -> bool {
+pub(crate) fn verify_key_check(key: &DataKey, key_id: KeyId, check: &[u8]) -> bool {
     open(key, key_id, &key_check_binding(), check)
         .map(|pt| pt == KEY_CHECK_PLAINTEXT)
         .unwrap_or(false)
@@ -492,31 +533,114 @@ fn copy_tree(from: &Path, to: &Path, top: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether `name` is a snapshot folder name of the data folder `data_name`:
+/// `<data_name>.backup-v<digits>-<digits>`. Guards the delete against a
+/// tampered `snapshots` row naming any other path.
+fn is_snapshot_name(data_name: &str, name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("{data_name}.backup-v")) else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let ok =
+        |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+fn record_snapshot(conn: &Connection, snapshot: &Path, from: i64, now: i64) -> Result<(), String> {
+    let name = snapshot
+        .file_name()
+        .ok_or("the snapshot has no name")?
+        .to_string_lossy()
+        .to_string();
+    conn.execute(
+        "INSERT OR REPLACE INTO snapshots (name, from_version, to_version, migrated_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![name, from, SCHEMA_VERSION, now],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Delete the snapshots of successful migrations that are
+/// [`SNAPSHOT_KEEP_MS`] or more old. Best-effort: what can't be deleted now is
+/// tried again at the next open.
+fn expire_snapshots(conn: &Connection, paths: &Paths, now: i64) {
+    let (Some(parent), Some(data_name)) = (paths.data_dir.parent(), paths.data_dir.file_name())
+    else {
+        return;
+    };
+    let data_name = data_name.to_string_lossy().to_string();
+    let due: Vec<String> = match conn
+        .prepare("SELECT name FROM snapshots WHERE migrated_at <= ?1")
+        .and_then(|mut st| {
+            st.query_map([now - SNAPSHOT_KEEP_MS], |r| r.get::<_, String>(0))?
+                .collect::<Result<_, _>>()
+        }) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    for name in due {
+        if !is_snapshot_name(&data_name, &name) {
+            let _ = conn.execute("DELETE FROM snapshots WHERE name=?1", [&name]);
+            continue;
+        }
+        let dir = parent.join(&name);
+        let gone = match std::fs::remove_dir_all(&dir) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        if gone {
+            let _ = conn.execute("DELETE FROM snapshots WHERE name=?1", [&name]);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Migrations
 // ---------------------------------------------------------------------------
 
-type MigrationFn = fn(&mut Connection, &Paths, &DataKey) -> Result<(), String>;
+type MigrationFn = fn(&mut Connection, &Paths, &DataKey, &mut Quarantine) -> Result<(), String>;
 
 /// Numbered migrations: `(from, to, run)`. Each commits `user_version = to`
-/// with its schema change.
-const MIGRATIONS: &[(i64, i64, MigrationFn)] = &[(0, 2, to_v2), (2, 3, to_v3)];
+/// with its schema change, and seals its quarantine manifest before that
+/// commit.
+const MIGRATIONS: &[(i64, i64, MigrationFn)] = &[(0, 2, to_v2), (2, 3, to_v3), (3, 4, to_v4)];
 
 fn run_migrations(
     conn: &mut Connection,
     paths: &Paths,
     key: &DataKey,
     mut version: i64,
+    now: i64,
 ) -> Result<(), String> {
     while version < SCHEMA_VERSION {
         let (_, to, run) = MIGRATIONS
             .iter()
             .find(|(from, _, _)| *from == version)
             .ok_or_else(|| format!("no migration from schema {version}"))?;
-        run(conn, paths, key)?;
+        let mut q = Quarantine::new(&paths.data_dir, version, *to, now);
+        let res = run(conn, paths, key, &mut q);
+        // The commit, not the result, decides whether the quarantine stays: a
+        // step can fail after its commit (finishing file work).
+        let committed = user_version(conn).map(|v| v >= *to).unwrap_or(false);
+        match &res {
+            Err(e) if failpoint::is_crash_msg(e) => {} // left for `settle`
+            _ if committed => q.promote()?,
+            _ => q.discard(),
+        }
+        res?;
         version = *to;
     }
     Ok(())
+}
+
+/// Migration 3 → 4: the recovery key columns and the snapshot record. Pure
+/// schema; one transaction.
+fn to_v4(conn: &mut Connection, _: &Paths, _: &DataKey, _: &mut Quarantine) -> Result<(), String> {
+    let tx = conn.transaction().map_err(sql)?;
+    tx.execute_batch(SCHEMA_V4).map_err(sql)?;
+    tx.execute_batch("PRAGMA user_version = 4;").map_err(sql)?;
+    tx.commit().map_err(sql)
 }
 
 /// One v0.2.5 row.
@@ -617,32 +741,57 @@ fn ms(secs: Option<i64>) -> i64 {
 /// it names exists (written and synced before the commit); a pending
 /// `clips.enc.v2` is renamed into place on the next open, before anything can
 /// write history. A failure (not a crash) also deletes the new files at once.
-fn to_v2(conn: &mut Connection, paths: &Paths, key: &DataKey) -> Result<(), String> {
+///
+/// A row whose body, metadata or blob doesn't decrypt (or whose blob is
+/// missing), and a history file that doesn't decrypt, are quarantined and
+/// left out; the old files stay until the sweep, as for every other row.
+fn to_v2(
+    conn: &mut Connection,
+    paths: &Paths,
+    key: &DataKey,
+    q: &mut Quarantine,
+) -> Result<(), String> {
     let data_dir = &paths.data_dir;
     let key_id = KeyId::random();
     let blob_dir = data_dir.join(BLOB_DIR);
     let legacy = read_legacy_rows(conn)?;
     let mut written: Vec<PathBuf> = Vec::new();
+    let mut history_quarantined = false;
 
     let res = (|| -> Result<(), String> {
         let mut rows = Vec::with_capacity(legacy.len());
         for r in &legacy {
-            rows.push(convert_row(r, key, key_id, &blob_dir, &mut written)?);
+            match convert_row(r, key, key_id, &blob_dir, &mut written) {
+                Ok(row) => rows.push(row),
+                Err(RowError::Fatal(e)) => return Err(e),
+                Err(RowError::Unreadable(reason)) => {
+                    let raw = raw_row(conn, &r.id)?;
+                    let blob = (r.kind == "File").then(|| blob_dir.join(format!("{}.bin", r.id)));
+                    q.add_item(key, key_id, &r.id, &reason, &raw, blob.as_deref())?;
+                }
+            }
         }
 
         let clips = data_dir.join(history::FILE);
         match std::fs::read(&clips) {
-            Ok(ct) => {
-                let pt = v1_decrypt(key, &ct).map_err(|e| format!("clipboard history: {e}"))?;
-                let migrated = data_dir.join(history::MIGRATED);
-                written.push(migrated.clone());
-                fsutil::atomic_write(&migrated, &history::seal_clips(key, key_id, &pt)?)
-                    .map_err(|e| format!("clipboard history: {e}"))?;
-            }
+            Ok(ct) => match v1_decrypt(key, &ct) {
+                Ok(pt) => {
+                    let pt = zeroize::Zeroizing::new(pt);
+                    let migrated = data_dir.join(history::MIGRATED);
+                    written.push(migrated.clone());
+                    fsutil::atomic_write(&migrated, &history::seal_clips(key, key_id, &pt)?)
+                        .map_err(|e| format!("clipboard history: {e}"))?;
+                }
+                Err(e) => {
+                    q.add_history(&ct, &format!("clipboard history: {e}"))?;
+                    history_quarantined = true;
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("clipboard history: {e}")),
         }
         failpoint::hit(failpoint::MIGRATE_AFTER_FILES).map_err(|e| e.to_string())?;
+        q.seal_manifest()?;
 
         let tx = conn.transaction().map_err(sql)?;
         if table_exists(&tx, "items")? {
@@ -702,8 +851,38 @@ fn to_v2(conn: &mut Connection, paths: &Paths, key: &DataKey) -> Result<(), Stri
         }
         return Err(e);
     }
+    if history_quarantined {
+        // Its copy is in quarantine (and the snapshot); a v1 file left here
+        // would be quarantined again by the next migration.
+        let _ = std::fs::remove_file(data_dir.join(history::FILE));
+    }
     failpoint::hit(failpoint::MIGRATE_AFTER_COMMIT).map_err(|e| e.to_string())?;
     finish_v2(data_dir)
+}
+
+/// Why a v0.2.5 row didn't convert.
+enum RowError {
+    /// Its data can't be read (fails to decrypt, is malformed, or its blob
+    /// is gone): quarantine it and go on.
+    Unreadable(String),
+    /// The migration itself failed (I/O, encryption): abort.
+    Fatal(String),
+}
+
+/// Every column of one v0.2.5 row, raw, for the quarantine.
+fn raw_row(conn: &Connection, id: &str) -> Result<serde_json::Value, String> {
+    let mut stmt = conn
+        .prepare("SELECT * FROM items WHERE id=?1")
+        .map_err(sql)?;
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    stmt.query_row([id], |r| {
+        let mut m = serde_json::Map::new();
+        for (i, n) in names.iter().enumerate() {
+            m.insert(n.clone(), raw_value(r.get_ref(i)?));
+        }
+        Ok(serde_json::Value::Object(m))
+    })
+    .map_err(sql)
 }
 
 fn convert_row(
@@ -712,7 +891,8 @@ fn convert_row(
     key_id: KeyId,
     blob_dir: &Path,
     written: &mut Vec<PathBuf>,
-) -> Result<NewRow, String> {
+) -> Result<NewRow, RowError> {
+    use RowError::{Fatal, Unreadable};
     let id = r.id.as_str();
     let is_file = r.kind == "File";
     let kind = if is_file {
@@ -724,15 +904,17 @@ fn convert_row(
     let body = r
         .body
         .as_deref()
-        .ok_or_else(|| format!("item {id}: no body"))?;
-    let body = v1_decrypt(key, body).map_err(|e| format!("item {id}: {e}"))?;
+        .ok_or_else(|| Unreadable(format!("item {id}: no body")))?;
+    let body = zeroize::Zeroizing::new(
+        v1_decrypt(key, body).map_err(|e| Unreadable(format!("item {id}: {e}")))?,
+    );
     let label = r.label.clone().unwrap_or_default();
     let mut row = NewRow {
         id: r.id.clone(),
         kind: if is_file { "File" } else { "Text" },
         confidential: r.confidential,
         pinned: r.pinned,
-        label: seal(key, key_id, &b(field::LABEL), label.as_bytes())?,
+        label: seal(key, key_id, &b(field::LABEL), label.as_bytes()).map_err(Fatal)?,
         category: r.category.clone().unwrap_or_else(|| "Uncategorized".into()),
         environment: r.environment.clone().unwrap_or_else(|| "Personal".into()),
         body: None,
@@ -748,13 +930,13 @@ fn convert_row(
     };
     if !is_file {
         row.size = body.len() as i64;
-        row.body = Some(seal(key, key_id, &b(field::BODY), &body)?);
+        row.body = Some(seal(key, key_id, &b(field::BODY), &body).map_err(Fatal)?);
         return Ok(row);
     }
 
     // v0.2.5 file body: JSON {filename, mime, size}; bytes in blobs/<id>.bin.
-    let meta: serde_json::Value =
-        serde_json::from_slice(&body).map_err(|e| format!("item {id}: bad file metadata: {e}"))?;
+    let meta: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|e| Unreadable(format!("item {id}: bad file metadata: {e}")))?;
     let meta = FileMeta {
         filename: meta["filename"].as_str().unwrap_or("file").to_string(),
         mime: meta["mime"]
@@ -762,9 +944,17 @@ fn convert_row(
             .unwrap_or("application/octet-stream")
             .to_string(),
     };
-    let old = std::fs::read(blob_dir.join(format!("{id}.bin")))
-        .map_err(|e| format!("item {id}: file blob: {e}"))?;
-    let bytes = v1_decrypt(key, &old).map_err(|e| format!("item {id}: file blob: {e}"))?;
+    let old = std::fs::read(blob_dir.join(format!("{id}.bin"))).map_err(|e| {
+        let msg = format!("item {id}: file blob: {e}");
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Unreadable(msg)
+        } else {
+            Fatal(msg)
+        }
+    })?;
+    let bytes = zeroize::Zeroizing::new(
+        v1_decrypt(key, &old).map_err(|e| Unreadable(format!("item {id}: file blob: {e}")))?,
+    );
     let name = blobs::new_name();
     written.push(blob_dir.join(&name));
     let size = blobs::write(
@@ -773,16 +963,20 @@ fn convert_row(
         key,
         key_id,
         &b(field::FILE),
-        &mut Cursor::new(bytes),
-    )?;
+        &mut Cursor::new(bytes.as_slice()),
+    )
+    .map_err(Fatal)?;
     row.size = size as i64;
     row.blob_name = Some(name);
-    row.file_meta = Some(seal(
-        key,
-        key_id,
-        &b(field::FILE_META),
-        &serde_json::to_vec(&meta).map_err(|e| e.to_string())?,
-    )?);
+    row.file_meta = Some(
+        seal(
+            key,
+            key_id,
+            &b(field::FILE_META),
+            &serde_json::to_vec(&meta).map_err(|e| Fatal(e.to_string()))?,
+        )
+        .map_err(Fatal)?,
+    );
     if !r.confidential {
         row.content_type = Some(file_content_type(&meta.mime));
         row.mime = Some(meta.mime);
@@ -810,11 +1004,16 @@ fn convert_row(
 /// Crash safety: before the commit the database is v2 and every plaintext
 /// file is intact; blobs written so far are unreferenced and swept after a
 /// later successful open. After the commit every blob the rows name exists.
-/// A `clips.enc` that fails to decrypt is set aside, not imported.
-fn to_v3(conn: &mut Connection, paths: &Paths, key: &DataKey) -> Result<(), String> {
+/// A `clips.enc` that fails to decrypt is quarantined, not imported.
+fn to_v3(
+    conn: &mut Connection,
+    paths: &Paths,
+    key: &DataKey,
+    q: &mut Quarantine,
+) -> Result<(), String> {
     let data_dir = &paths.data_dir;
     let (key_id, _) = read_meta(conn)?;
-    let s = Sealer::new(*key, key_id, data_dir.join(BLOB_DIR));
+    let s = Sealer::new(key.duplicate(), key_id, data_dir.join(BLOB_DIR));
     let mut written: Vec<String> = Vec::new();
 
     let res = (|| -> Result<(), String> {
@@ -858,10 +1057,14 @@ fn to_v3(conn: &mut Connection, paths: &Paths, key: &DataKey) -> Result<(), Stri
 
         // Clipboard history and legacy plaintext files, as blobs.
         let mut clips = Vec::new();
-        if let Some(json) = history::load_v2(data_dir, key, key_id)? {
-            for c in legacy::parse_clips(&json) {
-                clips.push(legacy::prepare_clip(&s, &c, None, &mut written)?);
+        match history::load_v2(data_dir, key, key_id)? {
+            history::Loaded::None => {}
+            history::Loaded::Json(json) => {
+                for c in legacy::parse_clips(&json) {
+                    clips.push(legacy::prepare_clip(&s, &c, None, &mut written)?);
+                }
             }
+            history::Loaded::Unreadable { raw, reason } => q.add_history(&raw, &reason)?,
         }
         let mut files = Vec::new();
         for f in legacy::collect_files(&[
@@ -873,6 +1076,7 @@ fn to_v3(conn: &mut Connection, paths: &Paths, key: &DataKey) -> Result<(), Stri
             files.push(lf);
         }
         failpoint::hit(failpoint::MIGRATE3_AFTER_FILES).map_err(|e| e.to_string())?;
+        q.seal_manifest()?;
 
         let tx = conn.transaction().map_err(sql)?;
         tx.execute_batch(SCHEMA_V3).map_err(sql)?;
