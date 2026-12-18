@@ -340,10 +340,9 @@ fn committing_a_lane_saves_every_entry_in_one_transaction() {
         .get_text_value(&link, &*fakes.auth)
         .unwrap()
         .starts_with("https://billing"));
-    assert_eq!(
-        rt.state.status.as_deref(),
-        Some("2 items added to your board")
-    );
+    // Its toast is the app's one stack (M5's `Toasts`), not the status line.
+    assert_eq!(rt.state.toasts.messages(), ["2 items added to your board"]);
+    assert!(rt.find("toasts").is_some());
     // The sheet shows "Added to board", then closes after 520 ms.
     run_until(&mut rt, "the sheet to close", |s| {
         s.tray_ui.commit.is_none()

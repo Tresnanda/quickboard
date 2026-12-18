@@ -1,10 +1,10 @@
 //! Banners and notices over the board card: the Accessibility banner (`AccessibilityBanner.tsx`)
-//! and the update banner (`UpdateBanner.tsx`) at the top, centred; the "N things waiting in your
-//! tray" nudge (`TrayNudge.tsx`), also centred (the reference sat it off to the right: a bug we
-//! don't copy); and M1d's upgrade notices (`UpgradeNotices.tsx`) at the bottom right: what the
+//! and the update banner (`UpdateBanner.tsx`) at the top, centred; the Tray's "N things waiting
+//! in your tray" nudge ([`crate::tray::nudge`], `TrayNudge.tsx`), also centred under them (the
+//! reference sat it off to the right, over the banners: a bug we don't copy); and M1d's upgrade
+//! notices (`UpgradeNotices.tsx`) at the bottom right: what the
 //! upgrade set aside, and the recovery-key nudge.
 
-use quickboard_core::EntryKind;
 use quickboard_theme::board::{self as t, banner as b, icon as ic, ink, text as tx};
 use quickboard_theme::color::{self as c, overlay};
 use quickboard_theme::{Icon, Rgba};
@@ -16,15 +16,6 @@ use crate::style::{color, font, icon, shadow as with_shadow};
 use crate::ui::button::icon_button;
 use crate::ui::Fx;
 
-/// Tray entries the nudge offers to keep (`committable`: text and files, not Item references).
-pub fn committable(s: &AppState) -> usize {
-    s.board
-        .tray
-        .iter()
-        .filter(|e| matches!(e.kind, EntryKind::Text | EntryKind::File))
-        .count()
-}
-
 /// Whether the recovery-key nudge shows: onboarded, not dismissed, and no saved key.
 pub fn recovery_nudge(s: &AppState) -> bool {
     let f = &s.board.flags;
@@ -34,7 +25,6 @@ pub fn recovery_nudge(s: &AppState) -> bool {
 /// Every notice that shows now, as layers over the board card.
 pub fn board_notices(s: &AppState, fx: Fx, window: (f32, f32)) -> Vec<El> {
     let mut out = Vec::new();
-    let _ = window;
     let mut top = col()
         .key("top-notices")
         .pin(Some(0.0), Some(b::INSET), Some(0.0), None)
@@ -49,9 +39,9 @@ pub fn board_notices(s: &AppState, fx: Fx, window: (f32, f32)) -> Vec<El> {
         top = top.child(update_banner(&s.ui.update, fx));
         any_top = true;
     }
-    let count = committable(s);
-    if count > 0 && !s.ui.nudge_dismissed {
-        top = top.child(tray_nudge(count, fx));
+    // The Tray's own pill (M4), under the banners.
+    if let Some(nudge) = crate::tray::nudge::nudge(s, fx.motion, window.0) {
+        top = top.child(nudge);
         any_top = true;
     }
     if any_top {
@@ -232,108 +222,6 @@ fn update_version(u: &Update) -> String {
     }
 }
 
-/// "N things waiting in your tray": Show (the Tray) and Add to board.
-fn tray_nudge(count: usize, fx: Fx) -> El {
-    let (bs, _) = ic::BANNER;
-    let pop = fx.part("BRD-14", 0);
-    let things = if count == 1 { "thing" } else { "things" };
-    let quiet = fx
-        .press(
-            fx.hover_fill_instant(
-                row()
-                    .key("nudge-show")
-                    .role("button")
-                    .label("Review")
-                    .focusable(true)
-                    .press_on_return()
-                    .px(b::QUIET_PAD_X)
-                    .py(b::BUTTON_PAD_Y)
-                    .radius(b::QUIET_RADIUS)
-                    .child(
-                        text("Review")
-                            .font(font(tx::BANNER_QUIET))
-                            .color(color(c::MUTED)),
-                    ),
-                overlay::HOVER_STRONG,
-            ),
-            t::button::PRESS_SCALE,
-        )
-        .on_press(|s: &mut AppState| s.board_show_tray());
-    let (cs, cstroke) = ic::NUDGE_CHECK;
-    let add = fx
-        .press(
-            row()
-                .key("nudge-add")
-                .role("button")
-                .label("Add to board")
-                .focusable(true)
-                .press_on_return()
-                .px(b::BUTTON_PAD_X)
-                .py(b::BUTTON_PAD_Y)
-                .gap(6.0)
-                .items_center()
-                .radius(b::NUDGE_BUTTON_RADIUS)
-                .fill(color(c::INK))
-                .child(icon(Icon::Check, cs, cstroke, c::ELEV))
-                .child(
-                    text("Add to board")
-                        .font(font(tx::BANNER_BUTTON))
-                        .color(color(c::ELEV)),
-                ),
-            t::button::PRESS_SCALE,
-        )
-        .on_press(|s: &mut AppState| s.commit_tray_nudge());
-    let e = row()
-        .key("tray-nudge")
-        .role("status")
-        .label(format!("{count} {things} waiting in your tray"))
-        .max_w_frac(b::MAX_W)
-        .pl(b::NUDGE_PAD_LEFT)
-        .pr(b::PAD_RIGHT)
-        .py(b::PAD_Y)
-        .gap(b::NOTICE_GAP)
-        .items_center()
-        .radius(b::NOTICE_RADIUS)
-        .fill(color(Rgba::white(0.9)))
-        .border_layout()
-        .border(1.0, color(Rgba::black(0.06)))
-        .backdrop_blur(12.0)
-        .child(
-            row()
-                .gap(b::NUDGE_CONTENT_GAP)
-                .pr(4.0)
-                .items_center()
-                .shrink()
-                .min_w(0.0)
-                .child(icon(Icon::Layers, bs, 2.0, c::MUTED))
-                .child(
-                    text(count.to_string())
-                        .key(format!("nudge-count-{count}"))
-                        .font(font(tx::NUDGE).features("tnum"))
-                        .color(color(c::INK))
-                        .transition(
-                            Transition::scale(0.6)
-                                .allow_small_scale()
-                                .combined(Transition::opacity()),
-                        )
-                        .transition_motion(pop.enter, pop.exit),
-                )
-                .child(
-                    text(format!("{things} waiting in your tray"))
-                        .shrink()
-                        .truncate()
-                        .font(font(tx::NUDGE))
-                        .color(color(c::INK)),
-                ),
-        )
-        .child(quiet)
-        .child(add)
-        .child(dismiss("nudge-dismiss", c::FAINT, fx, |s| {
-            s.ui.nudge_dismissed = true
-        }));
-    enter(with_shadow(e, t::NOTICE), fx, "BRD-02")
-}
-
 fn notice_shell(key: &str, label: &str) -> El {
     row()
         .key(key.to_owned())
@@ -431,12 +319,6 @@ fn recovery(fx: Fx) -> El {
 }
 
 impl AppState {
-    /// The nudge's "Add to board": the Tray's commit sheet is M4's, so this shows the Tray, where
-    /// entries are kept. M4 can point it at its sheet.
-    pub fn commit_tray_nudge(&mut self) {
-        self.board_show_tray();
-    }
-
     /// The Accessibility banner's "Open Settings" (System Settings › Privacy › Accessibility).
     pub fn open_accessibility_settings(&mut self) {
         crate::platform::open_accessibility_settings();

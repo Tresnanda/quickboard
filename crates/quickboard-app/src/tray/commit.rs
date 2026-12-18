@@ -13,12 +13,18 @@ use quickboard_core::{CommitEntry, EntryKind, TrayEntry};
 use quickboard_theme::color::{self as c, literal, overlay};
 use quickboard_theme::tray::{icon as ic, sheet as t, text as tt};
 use quickboard_theme::{radius, shadow as sh, space, Icon};
-use rune::{col, el, row, text, text_input, Anim, El, Key, KeyEvent, TextEdit, Transition, Tx};
+use rune::{col, el, row, text, text_input, Anim, El, KeyEvent, TextEdit, Transition, Tx};
 
 use super::{committable, is_image_entry};
 use crate::motion::Motion;
 use crate::state::{AppState, Page};
 use crate::style::{color, font, icon, shadow};
+use crate::ui::combobox::{self, Step};
+use crate::ui::toast::Tone;
+use crate::ui::Fx;
+
+/// The toast when core added nothing.
+const COMMIT_FAILED: &str = "Couldn't add to board";
 
 /// Which combobox shows its suggestions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +51,7 @@ pub struct CommitSheet {
     close_due: bool,
     /// Removed at this poll time (kept for API symmetry; the sheet closes by unmounting).
     pub closed_at: Option<f64>,
-    /// The last commit's error, for tests and the status line.
+    /// The last commit's error, for tests (the toast shows it).
     pub error: Option<String>,
     /// Polls since it opened. The sheet mounts on the second: when the main window was hidden,
     /// its reveal is a settling commit that would land the entrance (as the Tray card's stage).
@@ -299,19 +305,23 @@ impl AppState {
                         sheet.done = true;
                         sheet.close_due = true;
                         let n = ids.len();
-                        s.status = Some(format!(
-                            "{n} item{} added to your board",
-                            if n > 1 { "s" } else { "" }
-                        ));
-                        tx.request_poll();
+                        s.toast(
+                            format!(
+                                "{n} item{} added to your board",
+                                if n > 1 { "s" } else { "" }
+                            ),
+                            Some(Icon::Check),
+                            Tone::Green,
+                            tx,
+                        );
                     }
                     Ok(_) => {
-                        sheet.error = Some("Couldn't add to board".into());
-                        s.status = Some("Couldn't add to board".into());
+                        sheet.error = Some(COMMIT_FAILED.into());
+                        s.toast(COMMIT_FAILED, Some(Icon::X), Tone::Rose, tx);
                     }
                     Err(e) => {
                         sheet.error = Some(e.clone());
-                        s.status = Some(e);
+                        s.toast(e, Some(Icon::X), Tone::Rose, tx);
                     }
                 }
             },
@@ -389,47 +399,35 @@ impl AppState {
         }
     }
 
-    /// The combobox keys (`Combobox.tsx`): ↓/↑ move through suggestions, Enter picks, Escape
-    /// closes the list.
+    /// The combobox keys ([`crate::ui::combobox::key_step`]).
     fn commit_field_key(&mut self, f: Field, ev: &KeyEvent) -> bool {
         let options = self.commit_suggestions(f);
         let Some(sheet) = &mut self.tray_ui.commit else {
             return false;
         };
         let showing = sheet.suggest == Some(f) && !options.is_empty();
-        match ev.key {
-            Key::Down if !showing => {
+        let Some(step) = combobox::key_step(&ev.key, showing, sheet.suggest_idx, options.len())
+        else {
+            return false;
+        };
+        match step {
+            Step::Open => {
                 sheet.suggest = Some(f);
                 sheet.suggest_idx = None;
-                true
             }
-            Key::Down => {
-                let n = options.len();
-                sheet.suggest_idx = Some(sheet.suggest_idx.map_or(0, |i| (i + 1).min(n - 1)));
-                true
-            }
-            Key::Up if showing => {
-                sheet.suggest_idx = Some(sheet.suggest_idx.map_or(0, |i| i.saturating_sub(1)));
-                true
-            }
-            Key::Enter if showing && sheet.suggest_idx.is_some() => {
-                let v = options[sheet.suggest_idx.unwrap_or(0).min(options.len() - 1)].clone();
-                self.commit_choose(f, v);
-                true
-            }
-            Key::Escape if showing => {
-                sheet.suggest = None;
-                true
-            }
-            _ => false,
+            Step::Highlight(i) => sheet.suggest_idx = Some(i),
+            Step::Choose(i) => self.commit_choose(f, options[i].clone()),
+            Step::Close => sheet.suggest = None,
         }
+        true
     }
 }
 
 // --- View ----------------------------------------------------------------------------------
 
 /// The sheet over the main window, when open: the scrim and the card.
-pub fn sheet(s: &AppState, motion: Motion) -> Option<[El; 2]> {
+pub fn sheet(s: &AppState, fx: Fx) -> Option<[El; 2]> {
+    let motion = fx.motion;
     let sheet = s.tray_ui.commit.as_ref().filter(|c| c.reveal >= 2)?;
     let pending = s.commit_pending();
     let active = pending
@@ -474,7 +472,7 @@ pub fn sheet(s: &AppState, motion: Motion) -> Option<[El; 2]> {
         ))
         .transition_motion(card_m.enter, card_m.exit)
         .child(header(subtitle, motion))
-        .child(fields(s, sheet, motion))
+        .child(fields(s, sheet, fx))
         .child(rows(s, sheet, &pending, motion))
         .child(save_button(s, sheet, active, motion));
     let centre = col()
@@ -552,7 +550,7 @@ fn inner_card(e: El) -> El {
     )
 }
 
-fn field(s: &AppState, sheet: &CommitSheet, f: Field, motion: Motion) -> El {
+fn field(s: &AppState, sheet: &CommitSheet, f: Field, fx: Fx) -> El {
     let (label, key, placeholder, edit) = match f {
         Field::Environment => ("Environment", "commit-env", "Personal", &sheet.environment),
         Field::Category => ("Category", "commit-category", "Identity", &sheet.category),
@@ -609,60 +607,26 @@ fn field(s: &AppState, sheet: &CommitSheet, f: Field, motion: Motion) -> El {
         .child(input);
     let options = s.commit_suggestions(f);
     if sheet.suggest == Some(f) && !options.is_empty() {
-        let mut list = col()
-            .key(format!("{key}-suggestions"))
-            .role("listbox")
-            .min_w(160.0)
-            .max_h(t::SUGGEST_MAX_H)
-            .padding(4.0 + EDGE)
-            .radius(t::SUGGEST_RADIUS)
-            .fill(color(c::ELEV))
-            .border(1.0, color(c::HAIR))
-            .anchored(
-                key.to_owned(),
-                rune::Side::Bottom,
-                rune::Align::Start,
-                t::SUGGEST_GAP,
-            );
-        for (i, o) in options.into_iter().enumerate() {
-            let active = sheet.suggest_idx == Some(i);
-            let v = o.clone();
-            list = list.child(
-                row()
-                    .key(format!("commit-suggest-{i}"))
-                    .role("option")
-                    .label(o.clone())
-                    .px(10.0)
-                    .py(7.0)
-                    .radius(radius::SM)
-                    .fill(color(if active {
-                        literal::OPTION_ACTIVE
-                    } else {
-                        quickboard_theme::Rgba::black(0.0)
-                    }))
-                    .hover_fill(color(literal::ROW_HOVER))
-                    .keyboard_focus_only()
-                    .child(
-                        text(o)
-                            .font(font(quickboard_theme::typography::role::INPUT))
-                            .color(color(c::INK)),
-                    )
-                    .on_press(move |s: &mut AppState| s.commit_choose(f, v.clone())),
-            );
-        }
-        wrap = wrap.child(shadow(list.scroll(rune::ScrollSpec::default()), sh::POP));
+        wrap = wrap.child(combobox::suggestions(
+            format!("{key}-suggestions"),
+            key,
+            &options,
+            sheet.suggest_idx,
+            |i, _| format!("commit-suggest-{i}"),
+            fx,
+            move |s: &mut AppState, v: String| s.commit_choose(f, v),
+        ));
     }
-    let _ = motion;
     wrap
 }
 
-fn fields(s: &AppState, sheet: &CommitSheet, motion: Motion) -> El {
+fn fields(s: &AppState, sheet: &CommitSheet, fx: Fx) -> El {
     inner_card(
         row()
             .padding(t::FIELDS_PAD + EDGE)
             .gap(t::FIELDS_GAP)
-            .child(field(s, sheet, Field::Environment, motion))
-            .child(field(s, sheet, Field::Category, motion)),
+            .child(field(s, sheet, Field::Environment, fx))
+            .child(field(s, sheet, Field::Category, fx)),
     )
 }
 

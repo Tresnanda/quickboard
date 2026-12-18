@@ -3,7 +3,8 @@
 Quickboard's native app on [Rune](https://github.com/anomalyco/rune) (spec #7, ADR 0002). M2 is
 the shell: three windows over one `quickboard-core`, global shortcuts, the menu-bar icon, the
 platform pieces, and the dogfood identity. The screens are M3's (Summon), M4's (Tray), M5's
-(board) and M6's (Settings, onboarding, recovery), integrated in one main window.
+(board) and M6's (Settings, onboarding, recovery), integrated in one main window over the
+shared primitives in `src/ui/`.
 
 Rune is pinned to rev `0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d`, the one M0b tested on the Mac.
 Every Rune line in the project lives in this crate.
@@ -57,18 +58,18 @@ pictures are all decoded. The board's parity tooling lives in `docs/parity/m5-bo
 | `app` | builds the `rune::App`: the main window = primary window; `summon` and `tray` = shared windows over one `AppState`; shortcuts; the polls (Summon, Settings/onboarding/recovery, Tray, board); menu-bar icon on `on_ready` |
 | `state` | `AppState`, `Board` snapshot (items, clips, Tray entries and lanes, environments, appearance, owner looks, settings, profile, flags, recovery status), `Boot`, `Page`, panel toggles, the one toast stack, copy → paste |
 | `summon` | the Summon panel (M3): session state, keys, actions (paste, copy, save, stage, Touch ID); `summon::view` builds it |
-| `main_window` | the main window's layers: the recovery screen alone, else M5's board (Settings in its card) with onboarding and Settings' dialogs and toasts on top; `app` adds the Tray's nudge and commit sheet over them |
-| `settings` | Settings (M6): `settings::view::settings_page`, mounted in the board card beside the sidebar; backup, clear-all, the recovery key flow, `updates::Updater` (a stub until M7); `settings::kit` holds temporary primitives (switch, segmented, button, select, confirm, toasts) to fold into `src/ui/` |
+| `main_window` | the main window's layers: the recovery screen alone, else M5's board (Settings in its card) with onboarding and Settings' dialogs on top; `app` adds the Tray's commit sheet and the toasts over them |
+| `settings` | Settings (M6): `settings::view::settings_page`, mounted in the board card beside the sidebar; backup, clear-all, the recovery key flow, `updates::Updater` (a stub until M7) |
 | `onboarding` | the six-beat first run (M6) over the real Summon and Tray hotkeys; sets core's onboarded flags |
 | `recovery` | the recovery screen (M6): data but no key → type the recovery code, restore, reopen onto the board |
-| `tray` | the Tray (M4): `TrayUi` state and actions (lanes, selection, notices with Undo, paste, drops, Clear); `tray::view` builds the panel, `commit` the Save-to-board sheet, `nudge` the main window's pill, `drag` drag-out, `watch` the 600 ms clipboard watcher, `thumbs` its thumbnails, `ui` the small menu/notice/click-away pieces to fold into `src/ui/`, `demo` the reference content |
+| `tray` | the Tray (M4): `TrayUi` state and actions (lanes, selection, notices with Undo, paste, drops, Clear); `tray::view` builds the panel, `commit` the Save-to-board sheet, `nudge` the main window's pill, `drag` drag-out, `watch` the 600 ms clipboard watcher, `thumbs` its thumbnails, `demo` the reference content |
 | `motion` | `MotionSet::{Exact, Canonical}`: catalog sites (`SUM-15`…) → Rune curves; reduced motion |
 | `style` | theme tokens → Rune (colours, text styles, shadows, Hugeicons) |
 | `placement` | where Summon (a third of the free height down, pointer's display) and the Tray show |
 | `thumbs` | 36 pt image thumbnails for Summon rows, decoded off the UI thread |
 | `core_link` | opens core on a Rune task; core events → `task::serve` → `AppHandle::update` |
 | `board` | the main window (M5): sidebar, board, rows, folders, detail, New/Edit sheet, environment modal, folder and profile editors, cropper, confirm, ⌘K palette, banners and notices; `board::actions` runs every write through core. Parity: `docs/parity/m5-board.md` |
-| `ui` | shared primitives for every screen: `Fx` (motion), buttons, text fields, the 44 × 24 switch, pickers, modal, menu, toasts, tooltip, the favourite star |
+| `ui` | the one set of primitives every screen uses: `Fx` (motion), buttons (and Settings' row buttons), text fields, the combobox list, the 44 × 24 switch (each screen's look), pickers and Settings' segmented control, the select, modal and confirm dialog, the board's dropdown and the Tray's menus, click-away, the ink notice with Undo, the toast stack, tooltip, the favourite star |
 | `views` | small shared view helpers: `item_label`, the board card's boot notes, `panels_status`, Summon's blur handler; keys `item-<id>`, `entry-<id>`, `clip-<id>` |
 | `menu_bar` | tray icon + menu (Open Quickboard, Summon, Show Tray, Settings…, Open at Login, Quit) |
 | `paste` | waits for the previous app on Rune's timer thread, then sends ⌘V |

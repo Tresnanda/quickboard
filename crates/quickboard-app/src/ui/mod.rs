@@ -8,13 +8,15 @@
 //! | [`Fx`] | the motion a view builds with: catalog sites → curves, press and hover feel, reduced motion |
 //! | [`button`] | [`button::Button`] (ink, outline, danger, soft danger, ghost), Settings' 32 pt [`button::row_button`], [`button::icon_button`] and [`button::glyph_button`] |
 //! | [`input`] | `.qb-input` text fields and areas, and [`input::field`] (label above a control) |
+//! | [`combobox`] | a text field's suggestion list (`Combobox.tsx`) and its keys |
 //! | [`switch`] | the one 44 × 24 toggle, in each screen's [`switch::Look`] |
 //! | [`star`] | the favourite star: gold and filled when pinned |
 //! | [`picker`] | tint swatches, icon cells, the sheet's sliding-pill segments and Settings' [`picker::segmented_control`] |
 //! | [`select`] | a trigger with a listbox under it (`Select.tsx`) |
 //! | [`modal`] | a scrim plus a centred card: focus trap, Escape and outside-click dismissal, enter/exit |
 //! | [`confirm`] | the confirm dialog (`ConfirmDialog.tsx`) on [`modal`] |
-//! | [`menu`] | a dropdown anchored to its trigger, with items |
+//! | [`menu`] | the board's dropdown anchored to its trigger, the Tray's menus and popovers, and [`menu::click_away`] |
+//! | [`notice`] | the ink notice with an optional Undo that leaves on its own timer (the Tray's) |
 //! | [`toast`] | the app's one toast stack: [`toast::Toasts`] in state, `push`, `poll`, `view` |
 //! | [`tooltip`] | a hover hint (the app's tooltips were native `title`s) |
 //!
@@ -23,10 +25,12 @@
 //! scale and blur at once under reduced motion).
 
 pub mod button;
+pub mod combobox;
 pub mod confirm;
 pub mod input;
 pub mod menu;
 pub mod modal;
+pub mod notice;
 pub mod picker;
 pub mod select;
 pub mod star;
@@ -99,6 +103,12 @@ impl Fx {
     /// A hover background that fades in and out like a CSS `transition-colors` (BRD-46).
     pub fn hover_fill(&self, e: El, fill: Rgba) -> El {
         let p = self.part("BRD-46", 0);
+        e.hover_fill(color(fill)).hover_motion(p.enter, p.exit)
+    }
+
+    /// A hover background on catalog site `id`'s curve (the Tray's 150 ms CSS hovers, TRY-41).
+    pub fn hover_fill_at(&self, e: El, fill: Rgba, id: &str) -> El {
+        let p = self.part(id, 0);
         e.hover_fill(color(fill)).hover_motion(p.enter, p.exit)
     }
 

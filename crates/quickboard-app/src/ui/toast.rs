@@ -1,8 +1,8 @@
 //! Toasts (`Toast.tsx`, GLB-02 to GLB-04): white pills that rise from the bottom centre, stack 8
 //! apart, and leave after 2.2 s; at most three at once (a fourth pushes out the oldest).
 //!
-//! The app has one stack, `AppState::toasts`: the board and Settings push to it
-//! (`AppState::toast`). The board's poll runs [`Toasts::poll`] (it starts each toast's
+//! The app has one stack, `AppState::toasts`: the board, Settings and the Tray's commit sheet all
+//! push to it (`AppState::toast`). The board's poll runs [`Toasts::poll`] (it starts each toast's
 //! clock and retires expired ones), and the main window draws [`Toasts::view`] over every other
 //! layer.
 
@@ -144,7 +144,8 @@ impl Toasts {
                 .motion(reflow.enter_spring())
                 .animate_layout();
             if let Some(i) = toast.icon {
-                let (size, stroke) = if i == Icon::Check {
+                // Toast.tsx's callers draw ✓ and ✕ at stroke 2.6, the rest at 2.2.
+                let (size, stroke) = if matches!(i, Icon::Check | Icon::X) {
                     ic::TOAST_CHECK
                 } else {
                     ic::TOAST

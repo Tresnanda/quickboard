@@ -5,10 +5,10 @@
 use quickboard_theme::board::{
     self as t, confidential as cf, icon as ic, ink, modal as m, text as tx,
 };
-use quickboard_theme::color::{self as c, overlay};
+use quickboard_theme::color as c;
 use quickboard_theme::tint::category_tint;
 use quickboard_theme::{radius, shadow, Icon, Rgba, TintName};
-use rune::{col, el, row, text, Align, El, Side, SurfaceFit, TextEdit, Transition, Tx};
+use rune::{col, el, row, text, El, SurfaceFit, TextEdit, Transition, Tx};
 
 use super::data::ContentType;
 use super::{BoardUi, ComboField, Sheet};
@@ -427,51 +427,23 @@ fn suggestions(s: &AppState, sh: &Sheet, which: ComboField, fx: Fx) -> Option<El
         ComboField::Environment => "sheet-environment",
         ComboField::Category => "sheet-category",
     };
-    let open = fx.part("BRD-66", 0);
-    let mut list = col()
-        .key("sheet-combo")
-        .role("listbox")
-        .label("Suggestions")
-        .min_w(160.0)
-        .max_h(176.0)
-        .padding(4.0)
-        .radius(12.0)
-        .fill(color(c::ELEV))
-        .border_layout()
-        .border(1.0, color(c::HAIR))
-        .anchored(anchor, Side::Bottom, Align::Start, 5.0)
-        .transition(Transition::offset(0.0, -4.0).combined(Transition::opacity()))
-        .transition_motion(open.enter, open.exit);
-    for o in opts {
-        let pick = o.clone();
-        list = list.child(
-            fx.hover_fill_instant(
-                row()
-                    .key(format!("combo-{o}"))
-                    .role("option")
-                    .label(o.clone())
-                    .w_full()
-                    .px(10.0)
-                    .py(7.0)
-                    .radius(8.0)
-                    .press_on_down()
-                    .child(text(o).font(font(tx::MENU_ITEM)).color(color(c::INK))),
-                overlay::HOVER,
-            )
-            .on_press(move |s: &mut AppState| {
-                if let Some(sh) = &mut s.ui.sheet {
-                    match which {
-                        ComboField::Environment => sh.environment.replace_text(&pick),
-                        ComboField::Category => sh.category.replace_text(&pick),
-                    }
-                    sh.combo = None;
+    let active = sh.combo.and_then(|(_, i)| i);
+    Some(crate::ui::combobox::suggestions(
+        "sheet-combo",
+        anchor,
+        &opts,
+        active,
+        |_, o| format!("combo-{o}"),
+        fx,
+        move |s: &mut AppState, pick: String| {
+            if let Some(sh) = &mut s.ui.sheet {
+                match which {
+                    ComboField::Environment => sh.environment.replace_text(&pick),
+                    ComboField::Category => sh.category.replace_text(&pick),
                 }
-            }),
-        );
-    }
-    Some(with_shadow(
-        list.scroll(rune::ScrollSpec::default()),
-        shadow::POP,
+                sh.combo = None;
+            }
+        },
     ))
 }
 

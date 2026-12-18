@@ -242,8 +242,6 @@ pub struct BoardUi {
     ax_check: Option<Timer>,
     pub update: Update,
     pub update_dismissed: bool,
-    pub nudge_dismissed: bool,
-    nudge_count: usize,
     pub quarantine: Option<QuarantineNotice>,
     quarantine_checked: bool,
     /// The Tray button's first-run pulse.
@@ -289,8 +287,6 @@ impl Default for BoardUi {
             ax_check: None,
             update: Update::Idle,
             update_dismissed: false,
-            nudge_dismissed: false,
-            nudge_count: 0,
             quarantine: None,
             quarantine_checked: false,
             tray_pulse: None,
@@ -710,11 +706,6 @@ impl AppState {
                 }
             }
         }
-        let count = notices::committable(self);
-        if count > self.ui.nudge_count {
-            self.ui.nudge_dismissed = false;
-        }
-        self.ui.nudge_count = count;
         changed
     }
 

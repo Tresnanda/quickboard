@@ -119,8 +119,8 @@ fn summon_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.summon_key(ev, tx)
 }
 
-/// The main window: [`crate::main_window::main_view`]'s layers, then the Tray's nudge and commit
-/// sheet (M4), then the app's toasts over everything.
+/// The main window: [`crate::main_window::main_view`]'s layers, then the Tray's commit sheet (M4),
+/// then the app's toasts over everything.
 fn main_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
     let main = crate::main_window::main_view(s, cx);
     if matches!(s.boot, crate::state::Boot::Recovery(_)) {
