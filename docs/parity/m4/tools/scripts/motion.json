@@ -1,0 +1,9 @@
+[{"t":1.0,"shortcut":"ctrl+alt+shift+space"},{"t":1.05,"key":"tray-list","wait_s":15,"type":"move"},
+ {"t":1.06,"type":"move","x":202,"y":585},
+ {"t":1.8,"key":"lane-add"},{"t":2.0,"type":"type","text":"Trip"},{"t":2.3,"type":"key","name":"Enter"},
+ {"t":3.0,"key":"lane-all"},
+ {"t":4.0,"type":"tap","x":39,"y":134},{"t":4.8,"type":"tap","x":39,"y":134},
+ {"t":5.5,"key":"tab-clipboard"},{"t":6.5,"key":"tab-shelf"},
+ {"t":7.5,"type":"tap","x":355,"y":190},{"t":8.5,"key":"tray-notice-undo"},
+ {"t":8.6,"type":"move","x":202,"y":585},
+ {"t":9.8,"shortcut":"ctrl+alt+shift+space"}]
