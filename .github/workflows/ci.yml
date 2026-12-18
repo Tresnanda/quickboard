@@ -74,7 +74,51 @@ jobs:
 
       - name: No UI or macOS dependencies in core
         run: |
-          if cargo tree -p quickboard-core -e normal --prefix none | grep -Ei '^(tauri|objc2|enigo|robius|keyring|wry|tao)[- ]'; then
+          if cargo tree -p quickboard-core -e normal --prefix none | grep -Ei '^(tauri|objc2|enigo|robius|keyring|wry|tao|rune)[- ]'; then
             echo "quickboard-core must not depend on UI or platform crates" >&2
             exit 1
           fi
+
+  # The Rune app (crates/quickboard-app) built, linted and tested headless on Linux (Seam B):
+  # Rune's headless runtime and its `--script`/`--tree`/`--snap` tooling need no display server.
+  # Snapshots render on Mesa's software Vulkan (lavapipe); the window-system libraries are
+  # loaded at runtime by Rune, so only runtime packages are needed, no -dev headers.
+  app-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: quickboard-app
+
+      - name: Format
+        run: cargo fmt -p quickboard-app --check
+
+      - name: Clippy
+        run: cargo clippy -p quickboard-app --all-targets --locked -- -D warnings
+
+      - name: Headless tests
+        run: cargo test -p quickboard-app --locked
+
+      - name: Upload window snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickboard-app-snapshots
+          path: crates/quickboard-app/snapshots/
+          if-no-files-found: ignore
