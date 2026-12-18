@@ -4,7 +4,7 @@ The Rune app draws its icons from **Hugeicons Free** (`@hugeicons/core-free-icon
 approved exception to v1 parity (issue #7, 2026-12-19). The Tauri app keeps lucide (`lucide-react` 1.21.0) until it
 is retired.
 
-This table covers every lucide icon imported in `src/` (64). It is also the generator's input:
+This table covers every lucide icon imported in `src/` (66). It is also the generator's input:
 `crates/quickboard-theme/tools/gen-icons.sh` reads the first two columns and writes
 `crates/quickboard-theme/src/icons/generated.rs` (the SVGs) and the review sheet
 [`icon-map.png`](icon-map.png) (lucide on the left of each pair, Hugeicons on the right).
@@ -45,6 +45,7 @@ and `currentColor`.
 | `Fingerprint` | `FingerPrintIcon` | ⚠ Fewer ridges than lucide's; reads as a fingerprint at 14 pt. Touch ID prompts and the failure shake. |
 | `Folder` | `Folder01Icon` | Icon picker `folder`. |
 | `FolderInput` | `FolderInputIcon` | Clip "Stage" to the Shelf. |
+| `FolderSearch` | `FolderSearchIcon` | Upgrade notice: show quarantined items in Finder. |
 | `Globe` | `Globe02Icon` | Icon picker `globe`. |
 | `Hash` | `HashtagIcon` | Icon picker `hash`. |
 | `Heart` | `FavouriteIcon` | Icon picker `heart`. |
@@ -78,6 +79,7 @@ and `currentColor`.
 | `StickyNote` | `StickyNote03Icon` | Folded-corner note. Note items. |
 | `Terminal` | `TerminalIcon` | Icon picker `terminal`. |
 | `Trash2` | `Delete02Icon` | Bin with two lines, like `trash-2`. Delete actions. |
+| `TriangleAlert` | `Alert02Icon` | Upgrade notice: items that couldn't be read. |
 | `Upload` | `Upload01Icon` | Backup import. |
 | `User` | `UserIcon` | Icon picker `user`. |
 | `Wifi` | `Wifi01Icon` | Icon picker `wifi`. |
