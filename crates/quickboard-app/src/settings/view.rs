@@ -37,7 +37,9 @@ pub fn settings_window(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .w(space::SIDEBAR_WIDTH)
             .h_full()
             .radius(radius::SHELL)
-            .fill(color(c::SIDEBAR)),
+            .fill(color(c::SIDEBAR))
+            .border(1.0, color(c::BORDER))
+            .border_layout(),
         shadow::SHELL,
     );
     let main = with_shadow(
@@ -48,6 +50,8 @@ pub fn settings_window(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .min_w(0.0)
             .radius(radius::SHELL)
             .fill(color(c::BOARD))
+            .border(1.0, color(c::BORDER))
+            .border_layout()
             .clip_rounded(radius::SHELL)
             .child(settings_page(s, cx)),
         shadow::SHELL,
@@ -165,7 +169,8 @@ fn section(key: &str, title: &str, rows: Vec<El>) -> El {
         .key(format!("{key}-card"))
         .radius(radius::CARD)
         .fill(color(c::BOARD))
-        .border(1.0, color(c::HAIR));
+        .border(1.0, color(c::HAIR))
+        .border_layout();
     for (i, r) in rows.into_iter().enumerate() {
         card = card.child(if i == 0 {
             r
@@ -248,6 +253,7 @@ impl View<'_> {
             .radius(radius::CARD)
             .fill(color(c::BOARD))
             .border(1.0, color(c::HAIR))
+            .border_layout()
             .hover_fill(color(t::PROFILE_HOVER))
             .hover_motion(Anim::INSTANT, Anim::INSTANT)
             .keyboard_focus_only()
@@ -307,6 +313,7 @@ impl View<'_> {
             .radius(radius::CARD)
             .fill(color(c::BOARD))
             .border(1.0, color(c::HAIR))
+            .border_layout()
             .child(rolling_number(&value.to_string(), self.motion))
             .child(
                 text(label.to_owned())
@@ -986,7 +993,8 @@ fn key_dialog(s: &AppState, code: &str, feel: Feel) -> El {
         .padding(kd::GRID_PAD)
         .radius(kd::GRID_RADIUS)
         .fill(color(kd::GRID_FILL))
-        .border(1.0, color(c::HAIR));
+        .border(1.0, color(c::HAIR))
+        .border_layout();
     for (r, chunk) in groups.chunks(4).enumerate() {
         let mut line = row().gap(kd::GRID_GAP);
         for (j, g) in chunk.iter().enumerate() {
@@ -1050,6 +1058,7 @@ fn key_dialog(s: &AppState, code: &str, feel: Feel) -> El {
         .radius(t::confirm::BUTTON_RADIUS)
         .fill(color(c::ELEV))
         .border(1.0, color(c::BORDER))
+        .border_layout()
         .child(
             text("Not now")
                 .font(font(tx_::DIALOG_BUTTON))

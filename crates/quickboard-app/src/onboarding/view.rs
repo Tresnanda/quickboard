@@ -710,6 +710,7 @@ impl Builder<'_> {
             .radius(t::INPUT_RADIUS)
             .fill(color(t::INPUT_FILL))
             .border(1.0, color(t::INPUT_BORDER))
+            .border_layout()
             .child(input)
             .scale(if focused && !self.feel.reduced {
                 t::INPUT_FOCUS_SCALE
@@ -854,6 +855,7 @@ impl Builder<'_> {
                 .radius(t::KEYCAP_RADIUS)
                 .fill(color(quickboard_theme::color::ELEV))
                 .border(1.0, color(t::INPUT_BORDER))
+                .border_layout()
                 .child(
                     text((*k).to_owned())
                         .font(font(tx_::KEYCAP))
@@ -1585,6 +1587,7 @@ pub fn onboard_card(name: &str, value: &str) -> El {
         .radius(t::CARD_RADIUS)
         .fill(color(quickboard_theme::color::ELEV))
         .border(1.0, color(t::CARD_BORDER))
+        .border_layout()
         .child(
             row()
                 .size(t::CARD_TILE, t::CARD_TILE)

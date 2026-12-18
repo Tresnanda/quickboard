@@ -155,6 +155,7 @@ fn field(s: &AppState, feel: Feel) -> El {
                 t::INPUT_BORDER
             }),
         )
+        .border_layout()
         .opacity(if ui.phase == Phase::Idle { 1.0 } else { 0.6 })
         .child(input);
     boxed = with_shadow(boxed, t::FIELD_SHADOW);

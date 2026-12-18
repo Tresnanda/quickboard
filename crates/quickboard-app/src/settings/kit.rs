@@ -168,7 +168,11 @@ pub fn segmented(
         let v = (*v).to_owned();
         seg = seg
             .child(label_el)
-            .on_press(move |s: &mut AppState| pick(s, &v));
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                // SET-04 swaps at once: the white pill and the label colours don't fade.
+                tx.instant();
+                pick(s, &v)
+            });
         track = track.child(pressable(seg, "SET-04", 1, 0.96, feel));
     }
     track
@@ -218,7 +222,7 @@ pub fn button(
         .keyboard_focus_only()
         .disabled(disabled);
     if let Some(border) = border {
-        b = b.border(1.0, color(border));
+        b = b.border(1.0, color(border)).border_layout();
     }
     if let Some(i) = leading {
         b = b.child(i);
@@ -285,6 +289,7 @@ pub fn select(
         .radius(sel::RADIUS)
         .fill(color(sel::FILL))
         .border(1.0, color(c::BORDER))
+        .border_layout()
         .keyboard_focus_only()
         .child(
             text(current)
@@ -310,6 +315,7 @@ pub fn select(
         .radius(sel::MENU_RADIUS)
         .fill(color(c::ELEV))
         .border(1.0, color(c::HAIR))
+        .border_layout()
         .transition(Transition::none())
         .modal_tx(true, move |s: &mut AppState, tx: &mut Tx| (toggle)(s, tx));
     let (ks, kstroke) = t::icon::OPTION_CHECK;
@@ -396,6 +402,7 @@ pub fn confirm_dialog(req: &Confirm, feel: Feel) -> El {
         };
     let cancel = button("confirm-cancel", "Cancel", c::ELEV, c::TEXT)
         .border(1.0, color(c::BORDER))
+        .border_layout()
         .autofocus()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.settings_answer(false, tx));
     let ok_fill = if req.danger { literal::DANGER } else { c::INK };
@@ -516,6 +523,7 @@ pub fn toasts(list: &[Toast], motion: Motion) -> El {
             .radius(radius::FULL)
             .fill(color(c::ELEV))
             .border(1.0, color(t::toast::BORDER))
+            .border_layout()
             .transition(
                 Transition::offset(0.0, 12.0)
                     .combined(Transition::scale(0.96))
