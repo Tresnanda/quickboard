@@ -19,9 +19,15 @@ unless prefixed with `src-tauri/`.
   leaves a **tombstone**: the row keeps its id and timestamps, gets
   `deleted_at`, and loses every ciphertext and name; its blob is removed
   right after the commit (or by the startup sweep of orphan blobs).
+- **Use / "most recent"** — every successful copy, paste or drag-out of an
+  Item (`copy_item`, `file_to_temp`, a Tray Item entry's paste) stamps
+  `last_used_at` and bumps `use_count` (`Core::record_use`); `updated_at`
+  is for edits only. Boards sort by `last_used_at || created_at`. Clips
+  have no use record: they stay in capture order.
 - **Format v2** — the on-disk encryption format since v0.3.0 (ADR 0005;
   `migrate.rs`, `crypto.rs`, `blobs.rs`). Schema version is SQLite
-  `user_version` (0 = v0.2.5, 2 = format v2, 3 = format v3); WAL;
+  `user_version` (0 = v0.2.5, 2 = format v2, 3 = format v3, 4 = format
+  v4); WAL;
   millisecond timestamps (the Tauri IPC still hands the webview seconds for
   Items). Every ciphertext carries a header (magic, version, key id) and is
   bound by AAD to its Item id, field, confidential flag and kind, so editing
@@ -36,6 +42,8 @@ unless prefixed with `src-tauri/`.
   mime/content type of non-confidential Item files. Names, labels, values,
   appearance, settings, profile and lane names are ciphertext; covers,
   clip images, thumbnails and staged Tray files are encrypted blobs.
+- **Format v4** — v3 plus the recovery key columns in `meta` and the
+  `snapshots` table (migration 3→4 is schema only).
 - **Migration** — numbered by `user_version`, run on open. A folder with
   data is first copied to a sibling `<data>.backup-v<from>-<ms>` snapshot;
   files that can't be in the SQLite transaction are written beside the old
@@ -45,10 +53,36 @@ unless prefixed with `src-tauri/`.
   are deleted only after its commit, and again at every later open.
   Deciding whether a folder holds data writes nothing: a non-empty `-wal`
   counts as data, otherwise the database is opened read-only, immutable.
+- **Quarantine** — what a migration can't decrypt (a row, its blob, a
+  Clipboard history file) doesn't abort it: it goes to
+  `<data>/quarantine/<ms>-v<from>-v<to>/` with a `manifest.json` (ids and
+  reasons only), row dumps sealed with the DEK (v0.2.5 rows hold plaintext
+  labels) and raw blob copies (`quarantine.rs`). The rest migrates. The
+  folder is built as `.partial` and kept only if the migration's commit
+  happened (`settle` at every open); a failure of the migration itself
+  still changes nothing. The UI shows the count once
+  (`quarantine_notice`, marked seen in the manifest).
+- **Snapshot retention** — a successful migration records its snapshot in
+  `snapshots`; the first open 14 or more days later deletes that folder.
+  Snapshots of failed migrations are never recorded, so never deleted
+  automatically. Only names of the form `<data>.backup-v<n>-<n>` are ever
+  deleted.
 - **Key check** — the `meta` row's key id plus a v2 ciphertext of a known
   constant. It tells a wrong key (`OpenError::WrongKey`) and a lost key
   (`OpenError::Recovery`: no keychain entry but the folder has data) from a
   first run.
+- **Recovery key** — a code the user saves once (Settings → Recovery key,
+  Touch ID first): 28 Crockford Base32 symbols in groups of four, 130
+  random bits plus two typo-check symbols. Argon2id (64 MiB, 3 passes, 1
+  lane; parameters stored with it) turns it into a key that wraps the DEK
+  (AES-256-GCM, AAD binds key id, parameters and salt); `meta` holds salt,
+  parameters, wrapped DEK, created and confirmed-saved times
+  (`recovery.rs`). Making a new one replaces it, so the old code stops
+  working. On `OpenError::Recovery` the app shows the **recovery screen**
+  (`src/components/RecoveryScreen.tsx`): `Core::restore_from_recovery_key`
+  unwraps, proves the DEK against the key check and stores it through the
+  `KeyProvider`, writing nothing to the data folder; then the app
+  restarts.
 - **Environment** — top-level board scope (e.g. Personal, Work); a row in
   `environments` (encrypted name, position). Every item belongs to exactly
   one, by id. Names are unique ignoring case. Deleting one moves its Items
@@ -69,12 +103,15 @@ unless prefixed with `src-tauri/`.
   (`gate_confidential` in `gate.rs`, applied by `Core`'s egress operations
   through the `Authorizer` trait; Touch ID is `src-tauri/src/confidential.rs`):
   every egress path (reveal, copy, drag, paste) must authorize before any
-  decrypt. Never add an egress path that reads the body first.
+  decrypt. Never add an egress path that reads the body first. Editing a
+  Confidential item, clearing its flag included, authorizes too
+  (`Core::update_item`); marking an item Confidential never prompts.
 - **DEK** — the single data-encryption key (AES-256-GCM), stored in the macOS
   keychain through a `KeyProvider` (`src-tauri/src/keyring_dek.rs`). The
   policy is core's (`Core::open`): a new DEK is minted ONLY when the provider
   reports no entry AND the data folder holds no data; no entry with data is
-  a recovery error, and any other error aborts startup. Never re-key.
+  a recovery error, and any other error aborts startup. Never re-key. In
+  memory it is a `DataKey`: not `Copy`, lent by reference, wiped on drop.
 - **Summon panel** — the ⌥Space launcher (`panel.html` window). A
   non-activating NSPanel (`src-tauri/src/summon.rs`): it takes keyboard without stealing
   app focus; paste re-activates the remembered app and synthesizes ⌘V.
@@ -118,14 +155,19 @@ through core and the wrappers in `src/lib/ipc.ts`.
 
 1. Confidential bytes never leave core without `gate_confidential`.
 2. The DEK is never minted or overwritten unless the provider reports no
-   entry and the data folder is empty.
+   entry and the data folder is empty. The one other write is a recovery
+   restore: only when the provider has no entry, and only a DEK the
+   recovery key unwrapped and the key check accepted.
 3. Plaintext never persists: everything is in encrypted tables or blobs,
    drag-out decrypts are deleted when the drag ends and swept at open, and
    localStorage is only read once for the import. (Migration snapshots are
-   the exception by design: they keep the pre-migration folder as it was.)
+   the exception by design: they keep the pre-migration folder as it was,
+   for 14 days after a successful migration.)
 4. The summon panel never activates the app (focus stays where the user was).
-5. Versions in `tauri.conf.json`, `package.json`, `Cargo.toml` move together
-   (release.sh enforces).
+5. Versions in `tauri.conf.json`, `package.json`, `src-tauri/Cargo.toml`
+   and `Cargo.lock` move together (release.sh enforces).
 6. Files are never overwritten in place: write a temp file, fsync, rename.
+7. Paste-at-cursor never sleeps on the main thread: waits run on a worker,
+   only the AppKit calls hop to the main thread (`paste_at_cursor`).
 
 Decisions with lasting consequences are recorded in `docs/adr/`.
