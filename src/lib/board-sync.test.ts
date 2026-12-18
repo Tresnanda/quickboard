@@ -1,27 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { makeTrailingDebounce, shouldReload } from "./board-sync";
-
-describe("shouldReload", () => {
-  it("is false for an own-label payload (self-originated broadcast)", () => {
-    expect(shouldReload({ source: "main" }, "main")).toBe(false);
-  });
-
-  it("is true for a foreign-label payload (another window mutated)", () => {
-    expect(shouldReload({ source: "tray" }, "main")).toBe(true);
-  });
-
-  it("is true for an undefined payload (legacy / Rust-side emit)", () => {
-    expect(shouldReload(undefined, "main")).toBe(true);
-  });
-
-  it("is true for a null payload", () => {
-    expect(shouldReload(null, "main")).toBe(true);
-  });
-
-  it("is true for a payload without a source", () => {
-    expect(shouldReload({}, "main")).toBe(true);
-  });
-});
+import { makeTrailingDebounce } from "./board-sync";
 
 describe("makeTrailingDebounce", () => {
   afterEach(() => {

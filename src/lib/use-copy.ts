@@ -1,16 +1,16 @@
 import { createElement, useEffect, useRef, useState } from "react";
 import { useReducedMotion } from "framer-motion";
 import { Check } from "lucide-react";
-import { getTextValue } from "./ipc";
+import { copyItem } from "./ipc";
 import { useToast } from "../components/Toast";
 import { AUTH_FAIL_MESSAGE, authFailIcon, isAuthCancel } from "./confidential-errors";
 
 const COPY_REVERT_MS = 1200;
 
 /**
- * Shared copy-to-clipboard state used by the sticky NoteCards. Wires
- * `getTextValue` -> clipboard and exposes the `copied` flag that drives the
- * brief "Copied" affordance.
+ * Shared copy-to-clipboard state used by the sticky NoteCards. Core writes
+ * the value to the pasteboard (so clipboard history skips it) and this
+ * exposes the `copied` flag that drives the brief "Copied" affordance.
  *
  * R3: gate copy/reveal behind Touch ID (confidential items unlock here).
  */
@@ -30,8 +30,7 @@ export function useCopy(itemId: string) {
 
   async function copy() {
     try {
-      const value = await getTextValue(itemId);
-      await navigator.clipboard.writeText(value);
+      await copyItem(itemId);
       setCopied(true);
       toast({ message: "Copied to clipboard", icon: createElement(Check, { size: 14, strokeWidth: 2.6 }), tone: "green" });
       // Interruptible: a fresh click restarts the auto-revert timer.

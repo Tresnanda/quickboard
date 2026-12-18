@@ -9,13 +9,17 @@ import ReactDOM from "react-dom/client";
 import { ItemsProvider } from "./lib/items-store";
 import { SummonPanel } from "./components/SummonPanel";
 import { installInputAssistOff } from "./lib/input-assist";
+import { boot } from "./lib/boot";
 
 installInputAssistOff();
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <ItemsProvider>
-      <SummonPanel />
-    </ItemsProvider>
-  </React.StrictMode>,
+// Render once core-owned state is loaded (main: after the one-time import).
+void boot("summon").finally(() =>
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <ItemsProvider>
+        <SummonPanel />
+      </ItemsProvider>
+    </React.StrictMode>,
+  ),
 );

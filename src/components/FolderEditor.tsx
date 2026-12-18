@@ -4,8 +4,9 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { Check, Image as ImageIcon, Trash2, X } from "lucide-react";
 import { useItems } from "../lib/items-store";
-import { clearAppearance, getAppearance, setAppearance, useAppearance } from "../lib/appearance";
-import { deleteCategory, readImageAsDataUrl, renameCategory } from "../lib/ipc";
+import { setCategoryAppearance, useCategoryAppearance } from "../lib/appearance";
+import { deleteCategories, readImageAsDataUrl, renameCategories } from "../lib/ipc";
+import { categoryIds } from "../lib/taxonomy";
 import { TINTS, TINT_NAMES } from "../lib/tints";
 import { coverColors, coverGradient } from "../lib/cover";
 // lazy so three.js stays out of app startup — loads on first modal open
@@ -21,8 +22,10 @@ export function FolderEditor({ folder, onClose }: { folder: string | null; onClo
   const { reload, activeEnvironment } = useItems();
   const toast = useToast();
   const confirm = useConfirm();
-  const key = `cat:${folder ?? ""}`;
-  const app = useAppearance(key);
+  // Scoped like the board: one Environment's folder, or under "All
+  // environments" every folder of that name.
+  const app = useCategoryAppearance(folder ?? "", activeEnvironment);
+  const dress = (patch: Parameters<typeof setCategoryAppearance>[2]) => folder && setCategoryAppearance(folder, activeEnvironment, patch);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [cropSrc, setCropSrc] = useState<string | null>(null);
@@ -51,10 +54,9 @@ export function FolderEditor({ folder, onClose }: { folder: string | null; onClo
     if (next && next !== folder) {
       setBusy(true);
       try {
-        const a = getAppearance(key);
-        setAppearance(`cat:${next}`, a);
-        if (!activeEnvironment) clearAppearance(key); // a scoped rename leaves the name in other workspaces
-        await renameCategory(folder, next, activeEnvironment);
+        // One transaction in core; the folders keep their look (onto an
+        // existing name they merge, this folder's look laid over).
+        await renameCategories(categoryIds(folder, activeEnvironment), next);
         await reload();
         toast({ message: "Folder renamed", icon: <Check size={14} strokeWidth={2.6} />, tone: "green" });
       } catch {
@@ -71,8 +73,8 @@ export function FolderEditor({ folder, onClose }: { folder: string | null; onClo
     if (getSettings().confirmDelete && !(await confirm({ title: "Delete this folder?", message: `Items in “${folder}” will move to Uncategorized.`, confirmLabel: "Delete", tone: "danger" }))) return;
     setBusy(true);
     try {
-      await deleteCategory(folder, activeEnvironment);
-      clearAppearance(key);
+      // Items move to Uncategorized; the folder's look goes with it.
+      await deleteCategories(categoryIds(folder, activeEnvironment));
       await reload();
       toast({ message: "Folder deleted — items moved to Uncategorized", icon: <Trash2 size={14} strokeWidth={2.2} />, tone: "rose" });
     } catch {
@@ -127,7 +129,7 @@ export function FolderEditor({ folder, onClose }: { folder: string | null; onClo
                             <button
                               key={nm}
                               type="button"
-                              onClick={() => setAppearance(key, { tint: nm })}
+                              onClick={() => dress({ tint: nm })}
                               aria-label={t.label}
                               className={cn("qb-press grid h-[28px] w-[28px] place-items-center rounded-[9px] border border-black/[0.07]", on && "ring-2 ring-black/25 ring-offset-1 ring-offset-white")}
                               style={{ background: t.card }}
@@ -147,7 +149,7 @@ export function FolderEditor({ folder, onClose }: { folder: string | null; onClo
                           {cover ? "Replace image" : "Choose image"}
                         </button>
                         {cover && (
-                          <button type="button" onClick={() => setAppearance(key, { cover: undefined })} className="qb-press grid h-[34px] w-[34px] place-items-center rounded-[10px] border border-[var(--border)] bg-white text-[var(--muted)]">
+                          <button type="button" onClick={() => dress({ cover: undefined })} className="qb-press grid h-[34px] w-[34px] place-items-center rounded-[10px] border border-[var(--border)] bg-white text-[var(--muted)]">
                             <X size={15} />
                           </button>
                         )}
@@ -171,7 +173,7 @@ export function FolderEditor({ folder, onClose }: { folder: string | null; onClo
         )}
       </AnimatePresence>
 
-      <ImageCropper src={cropSrc} aspect={1.5} onCancel={() => setCropSrc(null)} onCrop={(url) => { setAppearance(key, { cover: url }); setCropSrc(null); }} />
+      <ImageCropper src={cropSrc} aspect={1.5} onCancel={() => setCropSrc(null)} onCrop={(url) => { dress({ cover: url }); setCropSrc(null); }} />
     </Dialog.Root>
   );
 }

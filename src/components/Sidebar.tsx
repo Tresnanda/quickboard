@@ -4,7 +4,7 @@ import { SlotText } from "slot-text/react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Box, ChevronDown, ChevronsUpDown, House, LayoutGrid, MoreHorizontal, Plus, Settings as SettingsIcon, Star, Zap } from "lucide-react";
 import { useItems } from "../lib/items-store";
-import { useAppearance } from "../lib/appearance";
+import { useEnvironmentAppearance } from "../lib/appearance";
 import { useProfile } from "../lib/profile";
 import { ICONS } from "../lib/icons";
 import { TINTS } from "../lib/tints";
@@ -234,7 +234,7 @@ function NavRow({
 /** An environment row — uses the environment's chosen icon + color (from the appearance
  * store under `env:${name}`), falling back to a neutral box. */
 function EnvRow({ env, active, badge, onClick, onEdit }: { env: string; active: boolean; badge?: number; onClick: () => void; onEdit: () => void }) {
-  const app = useAppearance(`env:${env}`);
+  const app = useEnvironmentAppearance(env);
   const Icon = app.icon ? ICONS[app.icon] : Box;
   const color = app.tint ? TINTS[app.tint].tileInk : undefined;
   return (

@@ -1,8 +1,9 @@
-// The local user profile (name, avatar color, optional photo, status). Client-side
-// only — this is a single-user, local app. Surfaced on the sidebar "you" card and
-// editable from there or Settings.
+// The local user profile (name, avatar color, optional photo, status), owned
+// by core (encrypted). Surfaced on the sidebar "you" card and editable from
+// there or Settings.
 
-import { useSyncExternalStore } from "react";
+import { coreStore } from "./core-store";
+import { getProfile as fetchProfile, updateProfile } from "./ipc";
 import type { TintName } from "./tints";
 
 export type Profile = {
@@ -13,49 +14,27 @@ export type Profile = {
 };
 
 const DEFAULTS: Profile = { name: "you", tint: "violet" };
-const KEY = "qb_profile_v1";
 
-let cache: Profile | null = null;
-const listeners = new Set<() => void>();
-
-function read(): Profile {
-  if (cache) return cache;
-  let value: Profile = { ...DEFAULTS };
-  try {
-    const parsed = JSON.parse(localStorage.getItem(KEY) || "{}");
-    if (parsed && typeof parsed === "object") value = { ...DEFAULTS, ...parsed };
-  } catch {
-    /* defaults */
-  }
-  cache = value;
-  return value;
-}
-
-function write(next: Profile): void {
-  cache = next;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(next));
-  } catch {
-    /* ignore */
-  }
-  listeners.forEach((l) => l());
-}
+export const profileStore = coreStore<Profile>(DEFAULTS, fetchProfile, ["settings"]);
 
 export function getProfile(): Profile {
-  return read();
+  return profileStore.get();
 }
 
+/** Patch the profile; `undefined` photo/status values clear them. */
 export function setProfile(patch: Partial<Profile>): void {
-  write({ ...read(), ...patch });
-}
-
-function subscribe(cb: () => void): () => void {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
+  const next = { ...profileStore.get(), ...patch };
+  profileStore.set(next);
+  const wire: Parameters<typeof updateProfile>[0] = {};
+  if ("name" in patch && patch.name !== undefined) wire.name = patch.name;
+  if ("tint" in patch && patch.tint !== undefined) wire.tint = patch.tint;
+  if ("photo" in patch) wire.photo = patch.photo ?? null;
+  if ("status" in patch) wire.status = patch.status ?? null;
+  void updateProfile(wire).catch(() => void profileStore.load());
 }
 
 export function useProfile(): Profile {
-  return useSyncExternalStore(subscribe, getProfile, getProfile);
+  return profileStore.use();
 }
 
 /** First letter of the name for the avatar fallback. */

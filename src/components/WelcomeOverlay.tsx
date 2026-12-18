@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useConfetti } from "./Confetti";
+import { flagsStore, setFlag } from "../lib/flags";
 
-const FLAG = "qb_welcomed_v1";
 const EASE = [0.23, 1, 0.32, 1] as const;
 
 /**
@@ -17,7 +17,8 @@ export function WelcomeOverlay() {
   const fired = useRef(false);
 
   useEffect(() => {
-    if (!localStorage.getItem(FLAG)) setShow(true);
+    // Flags are loaded before the first render (lib/boot.ts).
+    if (!flagsStore.get().welcomed) setShow(true);
     const replay = () => setShow(true);
     window.addEventListener("qb:replay-welcome", replay);
     return () => window.removeEventListener("qb:replay-welcome", replay);
@@ -35,7 +36,7 @@ export function WelcomeOverlay() {
   }, [show, reduce, fire]);
 
   function dismiss() {
-    localStorage.setItem(FLAG, "1");
+    setFlag("welcomed");
     setShow(false);
     fired.current = false;
   }

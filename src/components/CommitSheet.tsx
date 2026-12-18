@@ -3,10 +3,9 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, FileText, Image as ImageIcon, Layers, Link as LinkIcon, Plus, StickyNote, X, type LucideIcon } from "lucide-react";
 import { useItems } from "../lib/items-store";
-import { committable, isTrayImageFile, removeFromTray, useTray, type TrayEntry } from "../lib/tray";
+import { committable, discardTransient, isTrayImageFile, useTray, type TrayEntry } from "../lib/tray";
 import { Combobox } from "./Combobox";
-import { addFile, addText, readImageAsDataUrl } from "../lib/ipc";
-import { setAppearance } from "../lib/appearance";
+import { trayCommit, trayImage } from "../lib/ipc";
 import { useToast } from "./Toast";
 import { sfx } from "../lib/sfx";
 import { cn } from "../lib/utils";
@@ -103,26 +102,16 @@ export function CommitSheet() {
     let n = 0;
     let firstErr: string | null = null;
     try {
-      for (let i = 0; i < pending.length; i++) {
-        const e = pending[i];
-        if (skipped.has(e.id)) continue;
-        const type = detectType(e);
-        const title = titleOf(e, i).trim();
-        try {
-          if (e.kind === "text") {
-            const id = await addText(title, category.trim(), environment.trim(), false, e.value ?? "");
-            setAppearance(id, { type });
-          } else if (e.kind === "file" && e.path) {
-            const id = await addFile(title, category.trim(), environment.trim(), false, e.path);
-            setAppearance(id, { type });
-          } else {
-            continue;
-          }
-          removeFromTray(e.id);
-          n++;
-        } catch (err) {
-          if (!firstErr) firstErr = err instanceof Error ? err.message : String(err);
-        }
+      // One transaction in core: every Item (with its content type) is added
+      // and its Shelf entry removed, or nothing is.
+      const entries = pending
+        .map((e, i) => ({ e, i }))
+        .filter(({ e }) => !skipped.has(e.id))
+        .map(({ e, i }) => ({ id: e.id, title: titleOf(e, i).trim(), contentType: detectType(e) }));
+      try {
+        n = (await trayCommit(entries, environment.trim(), category.trim())).length;
+      } catch (err) {
+        firstErr = err instanceof Error ? err.message : String(err);
       }
       await reload();
       if (n > 0) {
@@ -141,7 +130,7 @@ export function CommitSheet() {
   }
 
   function setOpen(open: boolean) {
-    if (!open && !done) pending.filter((e) => e.transient).forEach((e) => removeFromTray(e.id));
+    if (!open && !done) discardTransient(pending.filter((e) => e.transient).map((e) => e.id));
     setCommitOpen(open);
   }
 
@@ -263,15 +252,15 @@ function CommitRow({
   const [thumb, setThumb] = useState<string | null>(null);
   useEffect(() => {
     let on = true;
-    if (type === "image" && entry.path) {
-      void readImageAsDataUrl(entry.path)
+    if (type === "image" && entry.kind === "file") {
+      void trayImage(entry.id)
         .then((d) => on && setThumb(d))
         .catch(() => {});
     }
     return () => {
       on = false;
     };
-  }, [entry.path, type]);
+  }, [entry.id, entry.kind, type]);
 
   const meta = TYPE_META[type];
   const Icon = meta.icon;

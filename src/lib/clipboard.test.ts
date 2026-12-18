@@ -1,25 +1,19 @@
-// Characterization tests for clipboard.ts — pin the pure helpers and store logic.
-// The module caches state in a module-level `cache` var and reads localStorage on
-// first access, so each test gets a fresh module via vi.resetModules() + dynamic
-// import, with localStorage cleared beforehand.
+// Tests for clipboard.ts — the search helpers and the window-side cache of
+// core's Clipboard ring. Capture, dedupe, labels, numbering and the budgets
+// live in quickboard-core (crates/quickboard-core/src/tests/clips.rs).
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClipEntry } from "./clipboard";
 
-// Tauri IPC + events are unavailable under jsdom. Mock the persistence wrappers and
-// the event/window bridge so the module loads and its in-memory behavior can be
-// exercised. `clipHistoryLoad` resolves to an empty buffer by default.
-vi.mock("./ipc", () => ({
-  clipHistoryLoad: vi.fn(() => Promise.resolve("[]")),
-  clipHistorySave: vi.fn(() => Promise.resolve()),
+const ipc = vi.hoisted(() => ({
+  listClips: vi.fn(),
+  clearClips: vi.fn(),
+  removeClips: vi.fn(() => Promise.resolve()),
+  restoreClips: vi.fn(() => Promise.resolve()),
+  clipThumbnail: vi.fn(() => Promise.resolve(null)),
+  onCoreEvent: vi.fn(),
 }));
-vi.mock("@tauri-apps/api/event", () => ({
-  emit: vi.fn(() => Promise.resolve()),
-  listen: vi.fn(() => Promise.resolve(() => {})),
-}));
-vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  getCurrentWebviewWindow: () => ({ label: "main" }),
-}));
+vi.mock("./ipc", () => ipc);
 
 async function freshModule() {
   vi.resetModules();
@@ -27,11 +21,7 @@ async function freshModule() {
 }
 
 beforeEach(() => {
-  localStorage.clear();
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
+  vi.clearAllMocks();
 });
 
 function makeClip(overrides: Partial<ClipEntry>): ClipEntry {
@@ -45,36 +35,9 @@ function makeClip(overrides: Partial<ClipEntry>): ClipEntry {
   };
 }
 
-describe("labelForClipValue", () => {
-  it("returns the hostname (www stripped) for an http(s) URL", async () => {
-    const { labelForClipValue } = await freshModule();
-    expect(labelForClipValue("https://www.example.com/some/path")).toBe("example.com");
-    expect(labelForClipValue("https://sub.example.com")).toBe("sub.example.com");
-  });
-
-  it("uses the first non-empty line, trimmed", async () => {
-    const { labelForClipValue } = await freshModule();
-    expect(labelForClipValue("\n\n  hello world  \nsecond line")).toBe("hello world");
-  });
-
-  it("caps the label at 60 characters", async () => {
-    const { labelForClipValue } = await freshModule();
-    const long = "x".repeat(100);
-    expect(labelForClipValue(long)).toHaveLength(60);
-  });
-
-  it("returns 'Copied' for an empty value", async () => {
-    const { labelForClipValue } = await freshModule();
-    expect(labelForClipValue("")).toBe("Copied");
-    expect(labelForClipValue("   \n  ")).toBe("Copied");
-  });
-
-  it("does not treat a bare www. host (no scheme) as a URL", async () => {
-    const { labelForClipValue } = await freshModule();
-    // Only /^https?:\/\//i triggers hostname parsing; www. alone falls through.
-    expect(labelForClipValue("www.example.com")).toBe("www.example.com");
-  });
-});
+function wire(id: string, capturedAt: number) {
+  return { id, kind: "text", label: id, value: id, isUrl: false, sourceApp: null, mime: null, capturedAt, hasImage: false, hasThumb: false };
+}
 
 describe("clipMatches", () => {
   it("returns true for an empty query", async () => {
@@ -111,111 +74,53 @@ describe("filterClips", () => {
   });
 });
 
-describe("suppression consume-once semantics", () => {
-  it("returns true only for the first check, then false", async () => {
-    const { suppressClipboardCapture, shouldSuppressClipboardCapture } = await freshModule();
-    suppressClipboardCapture("secret");
-    expect(shouldSuppressClipboardCapture("secret")).toBe(true);
-    expect(shouldSuppressClipboardCapture("secret")).toBe(false);
-  });
-
-  it("returns false for a value that was never suppressed", async () => {
-    const { shouldSuppressClipboardCapture } = await freshModule();
-    expect(shouldSuppressClipboardCapture("never")).toBe(false);
-  });
-
-  it("expires suppressions after the 5s TTL", async () => {
-    const { suppressClipboardCapture, shouldSuppressClipboardCapture } = await freshModule();
-    const base = 1_000_000;
-    const spy = vi.spyOn(Date, "now").mockReturnValue(base);
-    suppressClipboardCapture("stale");
-    // advance past the 5000ms TTL
-    spy.mockReturnValue(base + 6000);
-    expect(shouldSuppressClipboardCapture("stale")).toBe(false);
-  });
-});
-
-describe("addClip de-dupe", () => {
-  it("does not re-add an immediate identical repeat (same value+label+sourceApp)", async () => {
-    const { addClip, getClipboard } = await freshModule();
-    addClip({ kind: "text", value: "hello", label: "hello", sourceApp: "Safari" });
-    addClip({ kind: "text", value: "hello", label: "hello", sourceApp: "Safari" });
-    expect(getClipboard()).toHaveLength(1);
-  });
-
-  it("adds a repeat that comes from a different sourceApp", async () => {
-    const { addClip, getClipboard } = await freshModule();
-    addClip({ kind: "text", value: "hello", label: "hello", sourceApp: "Safari" });
-    addClip({ kind: "text", value: "hello", label: "hello", sourceApp: "Notes" });
-    expect(getClipboard()).toHaveLength(2);
-  });
-
-  it("pushes new distinct clips to the front", async () => {
-    const { addClip, getClipboard } = await freshModule();
-    addClip({ kind: "text", value: "first", label: "first" });
-    addClip({ kind: "text", value: "second", label: "second" });
-    expect(getClipboard().map((c) => c.value)).toEqual(["second", "first"]);
-  });
-});
-
-describe("clearClipsSince / restoreClips round-trip", () => {
-  it("clears everything and restores it back", async () => {
-    const { addClip, getClipboard, clearClipsSince, restoreClips } = await freshModule();
-    addClip({ kind: "text", value: "one", label: "one" });
-    addClip({ kind: "text", value: "two", label: "two" });
-    const before = getClipboard();
-    expect(before).toHaveLength(2);
-
-    const removed = clearClipsSince();
-    expect(getClipboard()).toHaveLength(0);
-    expect(removed).toHaveLength(2);
-
-    restoreClips(removed);
-    const after = getClipboard();
-    expect(after).toHaveLength(2);
-    expect(after.map((c) => c.value).sort()).toEqual(["one", "two"]);
-  });
-
-  it("clearClipsSince(cutoff) removes only clips at/after the cutoff ts", async () => {
-    const { restoreClips, clearClipsSince, getClipboard } = await freshModule();
-    // addClip stamps ts via Date.now, so seed controlled timestamps through
-    // restoreClips (which preserves the given ts) instead.
-    restoreClips([
-      makeClip({ id: "old", value: "old", ts: 100 }),
-      makeClip({ id: "new", value: "new", ts: 200 }),
+describe("clipsStore", () => {
+  it("maps core clips (ms) to entries (seconds)", async () => {
+    ipc.listClips.mockResolvedValue([wire("a", 5_000), wire("b", 2_500)]);
+    const { clipsStore, getClipboard } = await freshModule();
+    await clipsStore.load();
+    expect(getClipboard().map((c) => [c.id, c.ts])).toEqual([
+      ["a", 5],
+      ["b", 2],
     ]);
-    const removed = clearClipsSince(150);
+  });
+
+  it("clearClipsSince sends the cutoff in ms and returns what core removed", async () => {
+    ipc.listClips.mockResolvedValue([wire("new", 9_000), wire("old", 1_000)]);
+    ipc.clearClips.mockResolvedValue(["new"]);
+    const { clipsStore, clearClipsSince, getClipboard } = await freshModule();
+    await clipsStore.load();
+    const removed = await clearClipsSince(5);
+    expect(ipc.clearClips).toHaveBeenCalledWith(5_000);
     expect(removed.map((c) => c.id)).toEqual(["new"]);
     expect(getClipboard().map((c) => c.id)).toEqual(["old"]);
   });
-});
 
-describe("encrypted persistence", () => {
-  it("a write schedules clipHistorySave with the buffer after the 250ms debounce", async () => {
-    vi.useFakeTimers();
-    try {
-      const { addClip } = await freshModule();
-      // Import after freshModule so both resolve from the same reset registry.
-      const ipc = await import("./ipc");
-      const save = vi.mocked(ipc.clipHistorySave);
-      save.mockClear();
-
-      addClip({ kind: "text", value: "hello", label: "hello" });
-      // Debounced: nothing persisted synchronously.
-      expect(save).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(250);
-      expect(save).toHaveBeenCalledTimes(1);
-      const persisted = JSON.parse(save.mock.calls[0][0]) as ClipEntry[];
-      expect(persisted[0].value).toBe("hello");
-    } finally {
-      vi.useRealTimers();
-    }
+  it("clearClipsSince() with no cutoff clears everything", async () => {
+    ipc.listClips.mockResolvedValue([wire("a", 2_000), wire("b", 1_000)]);
+    ipc.clearClips.mockResolvedValue(["a", "b"]);
+    const { clipsStore, clearClipsSince, getClipboard } = await freshModule();
+    await clipsStore.load();
+    expect((await clearClipsSince()).length).toBe(2);
+    expect(ipc.clearClips).toHaveBeenCalledWith(null);
+    expect(getClipboard()).toEqual([]);
   });
 
-  it("does not write the clip buffer to localStorage", async () => {
-    const { addClip } = await freshModule();
-    addClip({ kind: "text", value: "secret", label: "secret" });
-    expect(localStorage.getItem("qb_clipboard_v1")).toBeNull();
+  it("restoreClips puts entries back newest-first and asks core to restore them", async () => {
+    ipc.listClips.mockResolvedValue([wire("b", 2_000)]);
+    const { clipsStore, getClipboard, restoreClips } = await freshModule();
+    await clipsStore.load();
+    restoreClips([makeClip({ id: "a", ts: 3 }), makeClip({ id: "c", ts: 1 })]);
+    expect(getClipboard().map((c) => c.id)).toEqual(["a", "b", "c"]);
+    expect(ipc.restoreClips).toHaveBeenCalledWith(["a", "c"]);
+  });
+
+  it("removeClip drops it locally and in core", async () => {
+    ipc.listClips.mockResolvedValue([wire("a", 2_000), wire("b", 1_000)]);
+    const { clipsStore, getClipboard, removeClip } = await freshModule();
+    await clipsStore.load();
+    removeClip("a");
+    expect(getClipboard().map((c) => c.id)).toEqual(["b"]);
+    expect(ipc.removeClips).toHaveBeenCalledWith(["a"]);
   });
 });

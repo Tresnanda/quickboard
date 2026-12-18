@@ -8,11 +8,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { makeTrailingDebounce, shouldReload } from "./board-sync";
-import { listCategories, listEnvironments, listItems } from "./ipc";
-import { useEnvironments } from "./environments";
+import { makeTrailingDebounce } from "./board-sync";
+import { listItems, onCoreEvent } from "./ipc";
+import { useTaxonomy } from "./taxonomy";
 import { getSettings } from "./settings";
 import type { ContentType, Item } from "./types";
 
@@ -61,8 +59,6 @@ const ItemsContext = createContext<ItemsState | null>(null);
 
 export function ItemsProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Item[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
-  const [derivedEnvironments, setDerivedEnvironments] = useState<string[]>([]);
   const [activeEnvironment, setActiveEnvironmentState] = useState<string | null>(() => getSettings().defaultEnvironment);
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
@@ -78,11 +74,13 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // user-created environments (client-side) merged with the item-derived list
-  const customEnvironments = useEnvironments();
-  const environments = useMemo(
-    () => Array.from(new Set([...customEnvironments, ...derivedEnvironments])),
-    [customEnvironments, derivedEnvironments],
+  // Environments are core rows (sidebar order, empty ones included); category
+  // names are the distinct folder names across them.
+  const taxonomy = useTaxonomy();
+  const environments = useMemo(() => taxonomy.environments.map((e) => e.name), [taxonomy]);
+  const categories = useMemo(
+    () => Array.from(new Set(taxonomy.categories.map((c) => c.name))).sort(),
+    [taxonomy],
   );
 
   // Switching environments resets the category filter (categories differ per env).
@@ -94,14 +92,7 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     setError(null);
     try {
-      const [nextItems, nextCategories, nextEnvironments] = await Promise.all([
-        listItems(),
-        listCategories(),
-        listEnvironments(),
-      ]);
-      setItems(nextItems);
-      setCategories(nextCategories);
-      setDerivedEnvironments(nextEnvironments);
+      setItems(await listItems());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -113,23 +104,18 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
     void reload();
   }, [reload]);
 
-  // Coalesce refetch bursts (bulk delete, lane commit) into one refetch, and
-  // skip self-originated broadcasts — the emitting window already reloaded
-  // locally after its own mutation.
+  // Core announces every Item and taxonomy change to every window (this one
+  // included); coalesce bursts (bulk delete, lane commit) into one refetch.
   const reloadRef = useRef(reload);
   useEffect(() => {
     reloadRef.current = reload;
   }, [reload]);
   useEffect(() => {
-    const label = getCurrentWebviewWindow().label;
     const debouncedReload = makeTrailingDebounce(() => void reloadRef.current(), 80);
-    const un = listen<{ source?: string }>("board:changed", (e) => {
-      if (!shouldReload(e.payload, label)) return; // local mutation already handled
-      debouncedReload();
-    });
+    const off = onCoreEvent(["items", "taxonomy"], debouncedReload);
     return () => {
       debouncedReload.cancel();
-      void un.then((f) => f());
+      off();
     };
   }, []);
 

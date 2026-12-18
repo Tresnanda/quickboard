@@ -2,13 +2,9 @@
 // Expected tint values were computed by running the FNV-1a hash + DEFAULT_ROTATION
 // index from the current implementation (not guessed).
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { categoryTint, itemTint, TINTS, TINT_NAMES } from "./tints";
 import type { Item } from "./types";
-
-beforeEach(() => {
-  localStorage.clear();
-});
 
 function makeItem(overrides: Partial<Item>): Item {
   return {

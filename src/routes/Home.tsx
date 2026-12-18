@@ -11,6 +11,7 @@ import { CategoryCard } from "../components/CategoryCard";
 import { FolderEditor } from "../components/FolderEditor";
 import { ItemRow } from "../components/ItemRow";
 import { cn } from "../lib/utils";
+import { flagsStore, setFlag } from "../lib/flags";
 
 function greeting(): string {
   const h = new Date().getHours();
@@ -286,17 +287,13 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 
 // Persistent affordance for the floating tray. First-run: a quiet ink pulse
 // invites discovery; it clears the moment the button is used.
-const TRAY_SEEN = "qb_tray_seen_v1";
-
 function TrayButton() {
-  const [pulse, setPulse] = useState(false);
-  useEffect(() => {
-    if (!localStorage.getItem(TRAY_SEEN)) setPulse(true);
-  }, []);
+  // flags are loaded before the first render (boot.ts)
+  const [pulse, setPulse] = useState(() => !flagsStore.get().traySeen);
 
   function open() {
     if (pulse) {
-      localStorage.setItem(TRAY_SEEN, "1");
+      setFlag("traySeen");
       setPulse(false);
     }
     void invoke("show_tray");
