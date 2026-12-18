@@ -37,7 +37,5 @@ tempfile = "=3.27.0"
 robius-authentication = "=0.1.1"
 # Paste-at-cursor: the frontmost app (NSWorkspace), re-activation (NSRunningApplication) and a
 # synthetic ⌘V (CGEvent). Same versions the Tauri app already locks.
-objc2 = "=0.6.4"
 objc2-app-kit = "=0.3.2"
-objc2-foundation = "=0.3.2"
 core-graphics = "=0.25.0"
