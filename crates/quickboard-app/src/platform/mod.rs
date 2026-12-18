@@ -33,6 +33,19 @@ pub trait PasteHost: Paster + Send + Sync {
     fn send_paste_keystroke(&self) -> Result<(), PasteError>;
 }
 
+/// The display under the pointer, where the platform can tell (macOS); `None` elsewhere, and
+/// Summon opens on the display Rune finds under the pointer, sized by the primary display.
+pub fn pointer_display() -> Option<rune::NativeDisplayId> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::pointer_display()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// The platform pieces one running app uses.
 #[derive(Clone)]
 pub struct Platform {

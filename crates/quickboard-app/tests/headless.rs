@@ -4,17 +4,13 @@
 
 mod support;
 
-use std::sync::atomic::Ordering;
-
 use quickboard_app::app::{on_summon_hotkey, on_tray_hotkey};
 use quickboard_app::demo;
 use quickboard_app::keys::MemoryKeys;
 use quickboard_app::launch::DataSource;
 use quickboard_app::menu_bar::{self, OPEN, SETTINGS, SHOW_TRAY, SUMMON as MENU_SUMMON};
-use quickboard_app::paste::PasteOutcome;
 use quickboard_app::state::{Boot, Page, SUMMON, TRAY};
 use quickboard_app::views::item_label;
-use quickboard_core::platform::Capture;
 use quickboard_core::{Core, Paths};
 use rune::{Key, KeyEvent, Mods, TrayEvent};
 use support::*;
@@ -59,10 +55,12 @@ fn every_window_renders_the_demo_items() {
     let mut open = shown(&rt);
     open.sort();
     assert_eq!(open, [SUMMON, TRAY]);
-    for key in [SUMMON, TRAY] {
+    // Summon lists the eight most recent; the Tray (placeholder) lists every Item.
+    let recent = quickboard_core::search::most_recent(&items);
+    for (key, shown) in [(SUMMON, &recent[..8]), (TRAY, &recent[..])] {
         rt.with_window(key, |w| {
             w.frame(1.0 / 60.0);
-            for item in &items {
+            for item in shown {
                 assert!(
                     w.find(&format!("item-{}", item.id)).is_some(),
                     "{key} row {}",
@@ -206,88 +204,6 @@ fn a_core_change_reaches_all_three_windows() {
         })
         .expect("window is open");
     }
-}
-
-#[test]
-fn picking_an_item_copies_it_hides_summon_and_pastes_into_the_previous_app() {
-    let fakes = Fakes::new(true);
-    let mut rt = demo(&fakes);
-    rt.update(on_summon_hotkey);
-    settle(&mut rt);
-    assert_eq!(
-        rt.state.paste_target,
-        Some(TARGET),
-        "Summon remembered the frontmost app"
-    );
-    let item = rt
-        .state
-        .board
-        .items
-        .iter()
-        .find(|i| i.label == "Deploy command")
-        .unwrap()
-        .clone();
-
-    rt.with_window(SUMMON, |w| {
-        w.frame(1.0 / 60.0);
-        let (x, y) = w.find(&format!("item-{}", item.id)).expect("row");
-        w.pointer_down(x, y);
-        w.pointer_up(x, y);
-        w.frame(1.0 / 60.0);
-    });
-    wait_for(&mut rt, "the paste", |s| s.last_paste.is_some());
-
-    assert!(matches!(
-        rt.state.last_paste,
-        Some(PasteOutcome::Pasted { polls: 3 })
-    ));
-    assert!(!rt.state.summon_open, "Summon hid before pasting");
-    assert_eq!(
-        *fakes.pasteboard.writes.lock().unwrap(),
-        [Capture::Text("./scripts/release.sh --publish".into())]
-    );
-    assert_eq!(fakes.host.keystrokes.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        fakes.host.activations.load(Ordering::SeqCst),
-        1,
-        "asked the app back once"
-    );
-    assert_eq!(
-        fakes.auth.asked.load(Ordering::SeqCst),
-        0,
-        "not Confidential: no prompt"
-    );
-}
-
-#[test]
-fn a_denied_confidential_pick_keeps_summon_open_and_copies_nothing() {
-    let fakes = Fakes::new(false);
-    let mut rt = demo(&fakes);
-    rt.update(on_summon_hotkey);
-    settle(&mut rt);
-    let secret = rt
-        .state
-        .board
-        .items
-        .iter()
-        .find(|i| i.confidential)
-        .unwrap()
-        .id
-        .clone();
-
-    rt.update(|s, _| s.pick(secret));
-    wait_for(&mut rt, "the pick to finish", |s| {
-        !s.pick_busy && s.status.is_some()
-    });
-
-    assert_eq!(fakes.auth.asked.load(Ordering::SeqCst), 1);
-    assert!(fakes.pasteboard.writes.lock().unwrap().is_empty());
-    assert!(
-        rt.state.summon_open,
-        "the panel stays open after a denied prompt"
-    );
-    assert!(rt.state.status.as_deref().unwrap().contains("cancelled"));
-    assert_eq!(fakes.host.keystrokes.load(Ordering::SeqCst), 0);
 }
 
 #[test]

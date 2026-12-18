@@ -6,21 +6,34 @@
 //! icon). Nothing here blocks: anything that can (core, the keychain, Touch ID, the pasteboard)
 //! runs on a Rune task and lands back through `AppHandle::update`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use quickboard_core::platform::PasteTarget;
-use quickboard_core::{Category, Change, Clip, Core, Environment, Item, OpenError, TrayEntry};
-use rune::{Align, AppHandle, DisplayTarget, OverlayPlacement, ScreenEdge, Tx, WindowHandle};
+use quickboard_core::{
+    Appearance, Category, Change, Clip, Core, Environment, Item, OpenError, OwnerKind, Settings,
+    TrayEntry,
+};
+use rune::{AppHandle, Tx, WindowHandle};
 
 use crate::launch::Launch;
+use crate::motion::{Motion, MotionSet};
 use crate::paste::{paste_when_frontmost, PasteOutcome};
+use crate::summon::Summon;
+use crate::thumbs::Thumbs;
 
-/// What the views show of core: Items without bodies, the taxonomy, clips and Tray entries.
+/// Item appearance (content type, tint, icon) by Item id.
+pub type ItemLooks = HashMap<String, Appearance>;
+
+/// What the views show of core: Items without bodies, the taxonomy, Item appearance, settings,
+/// clips and Tray entries.
 #[derive(Clone, Debug, Default)]
 pub struct Board {
     pub items: Vec<Item>,
     pub environments: Vec<Environment>,
     pub categories: Vec<Category>,
+    pub appearance: ItemLooks,
+    pub settings: Settings,
     pub clips: Vec<Clip>,
     pub tray: Vec<TrayEntry>,
 }
@@ -30,8 +43,19 @@ pub struct Board {
 pub struct BoardPatch {
     pub items: Option<Vec<Item>>,
     pub taxonomy: Option<(Vec<Environment>, Vec<Category>)>,
+    pub appearance: Option<ItemLooks>,
+    pub settings: Option<Settings>,
     pub clips: Option<Vec<Clip>>,
     pub tray: Option<Vec<TrayEntry>>,
+}
+
+fn item_looks(core: &Core) -> Result<ItemLooks, String> {
+    Ok(core
+        .list_appearance()?
+        .into_iter()
+        .filter(|e| e.kind == OwnerKind::Item)
+        .map(|e| (e.id, e.appearance))
+        .collect())
 }
 
 impl Board {
@@ -41,6 +65,8 @@ impl Board {
             items: core.list_items()?,
             environments: core.list_environments()?,
             categories: core.list_categories()?,
+            appearance: item_looks(core)?,
+            settings: core.settings()?,
             clips: core.list_clips()?,
             tray: core.tray_entries()?,
         })
@@ -58,6 +84,12 @@ impl Board {
         if taxonomy {
             patch.taxonomy = Some((core.list_environments()?, core.list_categories()?));
         }
+        if any(|c| matches!(c, Change::Appearance)) {
+            patch.appearance = Some(item_looks(core)?);
+        }
+        if any(|c| matches!(c, Change::Settings)) {
+            patch.settings = Some(core.settings()?);
+        }
         if any(|c| matches!(c, Change::Clips)) {
             patch.clips = Some(core.list_clips()?);
         }
@@ -74,6 +106,12 @@ impl Board {
         if let Some((environments, categories)) = patch.taxonomy {
             self.environments = environments;
             self.categories = categories;
+        }
+        if let Some(appearance) = patch.appearance {
+            self.appearance = appearance;
+        }
+        if let Some(settings) = patch.settings {
+            self.settings = settings;
         }
         if let Some(clips) = patch.clips {
             self.clips = clips;
@@ -143,8 +181,14 @@ pub struct AppState {
     pub page: Page,
     /// The app that was frontmost when Summon opened: where a pick pastes.
     pub paste_target: Option<PasteTarget>,
-    /// A pick is in flight (it may be showing Touch ID): Summon stays open on blur.
+    /// A pick or copy is in flight (it may be showing Touch ID): Summon stays open on blur.
     pub pick_busy: bool,
+    /// The Summon panel's own state (query, selection, scope, footer message).
+    pub summon: Summon,
+    /// Which motion presets the screens animate with.
+    pub motion_set: MotionSet,
+    /// Decoded thumbnails of image Items.
+    pub thumbs: Thumbs,
     /// The last pick or paste result, shown in Summon and the board's footer.
     pub status: Option<String>,
     pub last_paste: Option<PasteOutcome>,
@@ -172,6 +216,9 @@ impl AppState {
             page: Page::Board,
             paste_target: None,
             pick_busy: false,
+            summon: Summon::default(),
+            motion_set: MotionSet::from_env(),
+            thumbs: Thumbs::default(),
             status: None,
             last_paste: None,
             launch_at_login: None,
@@ -193,15 +240,31 @@ impl AppState {
         self.board = board;
         self.boot = Boot::Ready;
         self.demo_dir = demo_dir;
+        self.board_changed();
     }
 
     /// A refetch after core events landed.
     pub fn apply_patch(&mut self, patch: Result<BoardPatch, String>) {
         self.events_applied += 1;
         match patch {
-            Ok(p) => self.board.apply(p),
+            Ok(p) => {
+                self.board.apply(p);
+                self.board_changed();
+            }
             Err(e) => self.status = Some(format!("Couldn't refresh: {e}")),
         }
+    }
+
+    fn board_changed(&mut self) {
+        self.summon_fix_scope();
+        if let Some(core) = &self.core {
+            self.thumbs.refresh(&self.board.items, core, &self.handle);
+        }
+    }
+
+    /// The motion the views build with now.
+    pub fn motion(&self) -> Motion {
+        Motion::new(self.motion_set, self.board.settings.reduce_motion)
     }
 
     // --- Panels ------------------------------------------------------------
@@ -215,20 +278,16 @@ impl AppState {
         }
     }
 
-    /// Remember the frontmost app (where a pick pastes), place the panel on the pointer's
-    /// screen, a third of the way down, and show it without activating the app.
+    /// Remember the frontmost app (where a pick pastes), start a fresh session, place the panel
+    /// on the pointer's screen with its top a third of the free height down (SUM-02), and show
+    /// it without activating the app.
     pub fn show_summon(&mut self, activation_token: Option<String>) {
         self.paste_target = self.launch.platform.paste.remember_foreground();
         self.status = None;
-        self.panels.summon.place(
-            DisplayTarget::UnderPointer,
-            OverlayPlacement::Edge {
-                edge: ScreenEdge::Top,
-                margin: SUMMON_TOP,
-                align: Align::Center,
-                inset: 0.0,
-            },
-        );
+        self.summon.reset();
+        let (display, placement) =
+            crate::placement::summon(&rune::displays(), crate::platform::pointer_display());
+        self.panels.summon.place(display, placement);
         match activation_token {
             Some(token) => self.panels.summon.activate(token),
             None => self.panels.summon.open(),
@@ -253,15 +312,8 @@ impl AppState {
     /// Show the Tray at the top-right of the pointer's screen. Re-placed on every show, like the
     /// Tauri app (TRY-02).
     pub fn show_tray(&mut self, activation_token: Option<String>) {
-        self.panels.tray.place(
-            DisplayTarget::UnderPointer,
-            OverlayPlacement::Edge {
-                edge: ScreenEdge::Top,
-                margin: TRAY_MARGIN,
-                align: Align::End,
-                inset: TRAY_MARGIN,
-            },
-        );
+        let (display, placement) = crate::placement::tray();
+        self.panels.tray.place(display, placement);
         match activation_token {
             Some(token) => self.panels.tray.activate(token),
             None => self.panels.tray.open(),
@@ -315,36 +367,11 @@ impl AppState {
         }
     }
 
-    // --- Pick and paste ----------------------------------------------------
+    // --- Paste -------------------------------------------------------------------------------
 
-    /// Summon's pick: put the Item on the pasteboard through core (Touch ID first when it's
-    /// Confidential), then hide the panel and paste into the remembered app. The copy runs on a
-    /// Rune task because the gate can block on the system prompt; the panel stays open meanwhile.
-    pub fn pick(&mut self, id: String) {
-        let (Some(core), false) = (self.core.clone(), self.pick_busy) else {
-            return;
-        };
-        self.pick_busy = true;
-        let platform = self.launch.platform.clone();
-        let handle = self.handle.clone();
-        let target = self.paste_target;
-        let spawned = rune::task::spawn("quickboard-pick", move || {
-            let copied = core.copy_item(&id, &*platform.authorizer, &*platform.pasteboard);
-            handle.update(move |s, _| s.after_copy(copied, target));
-        });
-        if let Err(e) = spawned {
-            self.pick_busy = false;
-            self.status = Some(format!("Couldn't copy: {e}"));
-        }
-    }
-
-    fn after_copy(&mut self, copied: Result<(), String>, target: Option<PasteTarget>) {
-        self.pick_busy = false;
-        if let Err(e) = copied {
-            // The panel stays open so the person keeps their place (spec #7, story 50).
-            self.status = Some(format!("Couldn't copy: {e}"));
-            return;
-        }
+    /// What's on the pasteboard goes to the app Summon opened over: hide the panel, wait for
+    /// that app to be frontmost on Rune's timer thread, send ⌘V (SUM-04, story 48).
+    pub fn paste_after_copy(&mut self, target: Option<PasteTarget>) {
         self.hide_summon();
         let Some(target) = target else {
             self.status = Some("Copied".into());
@@ -366,9 +393,3 @@ impl AppState {
         self.last_paste = Some(outcome);
     }
 }
-
-/// Summon's distance from the top of the screen. The Tauri panel sat `(screen.h − 540) / 3`
-/// down (SUM-01); M3 derives it from the display.
-const SUMMON_TOP: f32 = 147.0;
-/// The Tray's margin from the screen's top-right corner (TRY-02).
-const TRAY_MARGIN: f32 = 22.0;

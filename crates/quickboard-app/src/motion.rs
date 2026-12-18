@@ -1,0 +1,206 @@
+//! Motion from `quickboard_theme::motion::sites`: each animated part of a screen asks for its
+//! catalog site (`"SUM-15"`) and gets Rune curves, from the v0.2.5 exact presets or from the
+//! proposed canonical set, behind one switch.
+//!
+//! Reduced motion follows the canonical rule (`docs/design/motion.md`) in both sets: travel,
+//! scale and blur land at once; opacity and colour take Rune's `REDUCED_FADE`; presses don't
+//! scale. Rune applies the first two whenever a commit reduces motion (the OS setting, or the
+//! app's Reduce Motion through `Cx::reduced_motion`); views drop press scales themselves.
+
+use quickboard_theme::motion::canonical::Canonical;
+use quickboard_theme::motion::{self as theme, site_by_id, Part};
+use rune::{Anim, Curve, Easing, Spring};
+
+/// Which presets the app animates with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionSet {
+    /// v0.2.5's own curves, site by site (`motion::exact`).
+    Exact,
+    /// The proposed smaller set (`motion::canonical`), awaiting the owner's approval.
+    Canonical,
+}
+
+/// The set the app ships with. Flip to [`MotionSet::Exact`] if the canonical set is declined.
+pub const DEFAULT_SET: MotionSet = MotionSet::Canonical;
+
+impl MotionSet {
+    /// [`DEFAULT_SET`], or `QUICKBOARD_MOTION=exact|canonical` (debug builds, for comparing the
+    /// two in recordings).
+    pub fn from_env() -> MotionSet {
+        if cfg!(debug_assertions) {
+            match std::env::var("QUICKBOARD_MOTION").as_deref() {
+                Ok("exact") => return MotionSet::Exact,
+                Ok("canonical") => return MotionSet::Canonical,
+                _ => {}
+            }
+        }
+        DEFAULT_SET
+    }
+}
+
+/// One part's curves.
+#[derive(Clone, Copy, Debug)]
+pub struct PartMotion {
+    pub enter: Anim,
+    pub exit: Anim,
+    /// Seconds after the trigger.
+    pub delay: f32,
+}
+
+impl PartMotion {
+    /// The enter curve as a spring, for APIs that only take one (layout and matched flights):
+    /// a tween becomes a zero-bounce spring of its duration, an instant change `Spring::NONE`.
+    pub fn enter_spring(&self) -> Spring {
+        as_spring(self.enter.curve)
+    }
+
+    /// How long the exit takes to land, for parts that wait for another's exit
+    /// (`AnimatePresence mode="wait"`).
+    pub fn exit_duration(&self) -> f32 {
+        logical_duration(self.exit.curve)
+    }
+}
+
+/// The motion a window builds with: the set, and whether the app's Reduce Motion is on.
+#[derive(Clone, Copy, Debug)]
+pub struct Motion {
+    pub set: MotionSet,
+    /// The app's Settings → Reduce Motion (the OS setting reaches Rune by itself).
+    pub reduce: bool,
+}
+
+impl Motion {
+    pub fn new(set: MotionSet, reduce: bool) -> Motion {
+        Motion { set, reduce }
+    }
+
+    /// Part `index` of catalog site `id`.
+    ///
+    /// Panics on an unknown id or index: sites are fixed data, so that's a typo in the view.
+    pub fn part(&self, id: &str, index: usize) -> PartMotion {
+        let site = site_by_id(id).unwrap_or_else(|| panic!("unknown motion site {id}"));
+        let part = site
+            .parts
+            .get(index)
+            .unwrap_or_else(|| panic!("{id} has no part {index}"));
+        self.resolve(part)
+    }
+
+    fn resolve(&self, part: &Part) -> PartMotion {
+        let exact = anim(part.preset.curve);
+        let (enter, exit) = match self.set {
+            MotionSet::Exact => (exact, exact),
+            MotionSet::Canonical => canonical(part.canonical, exact),
+        };
+        PartMotion {
+            enter,
+            exit,
+            delay: part.delay as f32,
+        }
+    }
+}
+
+fn canonical(c: &Canonical, exact: Anim) -> (Anim, Anim) {
+    if c.keeps_site_curve {
+        return (exact, exact);
+    }
+    let enter = anim(c.enter);
+    (enter, c.exit.map(anim).unwrap_or(enter))
+}
+
+/// A theme curve as a Rune animation.
+pub fn anim(c: theme::Curve) -> Anim {
+    Anim::new(curve(c))
+}
+
+fn curve(c: theme::Curve) -> Curve {
+    match c {
+        theme::Curve::Spring(s) => Curve::Spring(spring(s)),
+        theme::Curve::Tween(t) => Curve::tween(t.duration as f32, easing(t.easing)),
+        // A keyframe track's overall timing; the keyframe values belong to the view.
+        theme::Curve::Keyframes(k) => Curve::tween(k.duration as f32, easing(k.easing)),
+        theme::Curve::Instant
+        | theme::Curve::Static
+        | theme::Curve::Native
+        | theme::Curve::Behaviour => Curve::Instant,
+    }
+}
+
+/// A theme spring as Rune's `Spring::new(duration, bounce)`; the conversion is exact.
+pub fn spring(s: theme::SpringSpec) -> Spring {
+    let r = s.rune();
+    Spring::new(r.duration as f32, r.bounce as f32)
+}
+
+fn easing(e: theme::Easing) -> Easing {
+    match e {
+        theme::Easing::Linear => Easing::Linear,
+        theme::Easing::CubicBezier(x1, y1, x2, y2) => {
+            Easing::cubic(x1 as f32, y1 as f32, x2 as f32, y2 as f32)
+        }
+    }
+}
+
+fn as_spring(c: Curve) -> Spring {
+    match c {
+        Curve::Spring(s) => s,
+        Curve::Instant => Spring::NONE,
+        other => {
+            let d = logical_duration(other);
+            if d > 0.0 {
+                Spring::new(d, 0.0)
+            } else {
+                Spring::NONE
+            }
+        }
+    }
+}
+
+fn logical_duration(c: Curve) -> f32 {
+    c.logical_duration()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_takes_the_site_preset_and_canonical_its_proposal() {
+        let exact = Motion::new(MotionSet::Exact, false);
+        let canon = Motion::new(MotionSet::Canonical, false);
+        // SUM-15, the selection cursor: SEL 1100/60/0.5 either way (CURSOR keeps it).
+        let sel = exact.part("SUM-15", 0).enter_spring();
+        assert!((sel.duration - 0.134).abs() < 0.001, "{sel:?}");
+        assert!((sel.bounce + 0.218).abs() < 0.001, "{sel:?}");
+        assert_eq!(canon.part("SUM-15", 0).enter_spring(), sel);
+        // SUM-10, the scope pill: 560/36 exactly, PILL Spring::new(0.28, 0.2) canonically.
+        let pill = canon.part("SUM-10", 0).enter_spring();
+        assert_eq!(pill, Spring::new(0.28, 0.2));
+        assert_ne!(exact.part("SUM-10", 0).enter_spring(), pill);
+        // SUM-24's flash waits for the hints' exit: 0.3 s exactly.
+        assert!((exact.part("SUM-24", 1).delay - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn canonical_exits_are_shorter_and_tweens_keep_their_duration() {
+        let canon = Motion::new(MotionSet::Canonical, false);
+        let flash = canon.part("SUM-24", 1);
+        assert!(flash.exit_duration() < logical_duration(flash.enter.curve));
+        let open = canon.part("SUM-06", 0);
+        assert!((logical_duration(open.enter.curve) - 0.13).abs() < 1e-6);
+        assert!((open.enter_spring().duration - 0.13).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_summon_site_resolves_in_both_sets() {
+        for set in [MotionSet::Exact, MotionSet::Canonical] {
+            let m = Motion::new(set, false);
+            for site in theme::sites::all().filter(|s| s.id.starts_with("SUM-")) {
+                for i in 0..site.parts.len() {
+                    let p = m.part(site.id, i);
+                    assert!(p.delay >= 0.0, "{} {i}", site.id);
+                }
+            }
+        }
+    }
+}

@@ -14,6 +14,18 @@ use robius_authentication::{
 
 use super::PasteHost;
 
+/// The display under the mouse (`CGEventGetLocation` of a fresh event, then
+/// `CGGetDisplaysWithPoint`, as Rune's own pointer placement does). Thread-safe.
+pub fn pointer_display() -> Option<rune::NativeDisplayId> {
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+    let point = CGEvent::new(source).ok()?.location();
+    let (ids, count) = core_graphics::display::CGDisplay::displays_with_point(point, 1).ok()?;
+    (count > 0)
+        .then(|| ids.first().copied())
+        .flatten()
+        .map(rune::NativeDisplayId::MacOS)
+}
+
 /// `kVK_ANSI_V`: the V key's virtual keycode on an ANSI layout (layout-independent position).
 const ANSI_V: CGKeyCode = 0x09;
 
