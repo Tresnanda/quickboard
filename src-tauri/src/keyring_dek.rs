@@ -7,8 +7,8 @@
 //! passwords as UTF-8 strings.
 //!
 //! This module only maps keyring reads and writes onto the [`KeyProvider`]
-//! contract. The policy (mint a new key ONLY on "no entry") lives in
-//! `quickboard_core::keys::load_or_create`.
+//! contract. The policy (mint a new key ONLY on "no entry" AND an empty data
+//! folder) lives in `quickboard_core::Core::open`.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use keyring::Entry;
@@ -99,7 +99,6 @@ pub fn delete_dek(service: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quickboard_core::keys::load_or_create;
 
     /// Install keyring's in-memory mock credential store so these tests never
     /// touch the real macOS keychain (which would pop a GUI "allow access"
@@ -118,9 +117,10 @@ mod tests {
         // On the real OS backend the provider is idempotent on its own because
         // the keychain persists by service/account.
         let keys = KeyringKeyProvider::from_entry(Entry::new("quickboard-test", ACCOUNT).unwrap());
-        let k1 = load_or_create(&keys).unwrap(); // create + persist
-        let k2 = load_or_create(&keys).unwrap(); // load existing
-        assert_eq!(k1, k2);
+        assert_eq!(keys.load().unwrap(), None); // no entry yet
+        keys.store(&[5u8; 32]).unwrap();
+        assert_eq!(keys.load().unwrap(), Some([5u8; 32]));
+        assert_eq!(keys.load().unwrap(), Some([5u8; 32]));
         keys.entry.delete_credential().ok();
     }
 
@@ -131,7 +131,7 @@ mod tests {
         // 16 bytes, not 32 — must be rejected on load.
         entry.set_password(&STANDARD.encode([7u8; 16])).unwrap();
         let keys = KeyringKeyProvider::from_entry(entry);
-        assert!(load_or_create(&keys).is_err());
+        assert!(keys.load().is_err());
         keys.entry.delete_credential().ok();
     }
 
@@ -162,8 +162,10 @@ mod tests {
     #[ignore] // requires interactive session — run manually; uses real OS keychain
     fn real_keychain_round_trip() {
         let service = "quickboard-real-keychain-test";
-        let k1 = load_or_create(&KeyringKeyProvider::new(service).unwrap()).unwrap();
-        let k2 = load_or_create(&KeyringKeyProvider::new(service).unwrap()).unwrap();
+        KeyringKeyProvider::new(service).unwrap().store(&[5u8; 32]).unwrap();
+        let k1 = KeyringKeyProvider::new(service).unwrap().load().unwrap();
+        let k2 = KeyringKeyProvider::new(service).unwrap().load().unwrap();
+        assert_eq!(k1, Some([5u8; 32]));
         assert_eq!(k1, k2);
         delete_dek(service).unwrap();
     }

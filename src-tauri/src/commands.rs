@@ -23,9 +23,20 @@ where
         .map_err(|e| format!("biometric task failed: {e:?}"))?
 }
 
+/// Core stores milliseconds since format v2; the IPC payload keeps the v0.2.5
+/// shape (seconds) so the React frontend and its backups are unchanged.
 #[tauri::command]
 pub fn list_items(core: State<Arc<Core>>) -> Result<Vec<Item>, String> {
-    core.list_items()
+    Ok(core
+        .list_items()?
+        .into_iter()
+        .map(|mut item| {
+            item.created_at /= 1000;
+            item.updated_at /= 1000;
+            item.last_used_at /= 1000;
+            item
+        })
+        .collect())
 }
 
 #[tauri::command]

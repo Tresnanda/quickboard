@@ -66,12 +66,32 @@ pub fn run() {
                     .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?,
             };
 
-            // Open the core: load (or, ONLY on "no entry", create) the DEK from the
-            // OS keyring, ensure the data dir exists, open the encrypted store.
-            let keys = keyring_dek::KeyringKeyProvider::new("quickboard")
-                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
-            let core = quickboard_core::Core::open(paths, &keys)
-                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
+            // Open the core: load the DEK from the OS keyring (core mints one
+            // ONLY on "no entry" with an empty data folder), check it against the
+            // data, snapshot + migrate the format, open the encrypted store.
+            let opened = keyring_dek::KeyringKeyProvider::new("quickboard")
+                .map_err(|e| e.to_string())
+                .and_then(|keys| quickboard_core::Core::open(paths, &keys).map_err(|e| e.to_string()));
+            let core = match opened {
+                Ok(core) => core,
+                Err(message) => {
+                    // Refuse to start: a missing or wrong key, or a failed
+                    // migration. Core changed nothing; show why and quit when
+                    // dismissed. (The recovery-key flow is M1d.)
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    eprintln!("quickboard: cannot open data: {message}");
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(message)
+                        .title("Quickboard can't open your data")
+                        .kind(MessageDialogKind::Error)
+                        .show(move |_| {
+                            WANTS_QUIT.store(true, Ordering::SeqCst);
+                            handle.exit(1);
+                        });
+                    return Ok(());
+                }
+            };
 
             // Register the core as managed state; commands share it via the Arc.
             app.manage(std::sync::Arc::new(core));
