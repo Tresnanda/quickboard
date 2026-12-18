@@ -264,7 +264,7 @@ mod tests {
         assert!((row + 1.0 - 63.75).abs() < 0.3, "{row}");
         // The switch fits the row's right edge and its knob travels 20 pt.
         assert_eq!(switch::TRAVEL, 20.0);
-        assert!(switch::H <= text::LABEL.line_height + HINT_GAP + text::SMALL.line_height);
+        const { assert!(switch::H <= text::LABEL.line_height + HINT_GAP + text::SMALL.line_height) };
     }
 
     #[test]
