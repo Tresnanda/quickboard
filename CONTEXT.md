@@ -27,7 +27,7 @@ unless prefixed with `src-tauri/`.
 - **Format v2** — the on-disk encryption format since v0.3.0 (ADR 0005;
   `migrate.rs`, `crypto.rs`, `blobs.rs`). Schema version is SQLite
   `user_version` (0 = v0.2.5, 2 = format v2, 3 = format v3, 4 = format
-  v4); WAL;
+  v4, 5 = format v5); WAL;
   millisecond timestamps (the Tauri IPC still hands the webview seconds for
   Items). Every ciphertext carries a header (magic, version, key id) and is
   bound by AAD to its Item id, field, confidential flag and kind, so editing
@@ -44,6 +44,9 @@ unless prefixed with `src-tauri/`.
   clip images, thumbnails and staged Tray files are encrypted blobs.
 - **Format v4** — v3 plus the recovery key columns in `meta` and the
   `snapshots` table (migration 3→4 is schema only).
+- **Format v5** — v4 plus the `cover_cache` table (generated covers);
+  migration 4→5 also writes cover style Silk into every Category's sealed
+  appearance, keeping its tint, icon and cover image.
 - **Migration** — numbered by `user_version`, run on open. A folder with
   data is first copied to a sibling `<data>.backup-v<from>-<ms>` snapshot;
   files that can't be in the SQLite transaction are written beside the old
@@ -92,11 +95,28 @@ unless prefixed with `src-tauri/`.
   (encrypted name). Items reference it by id; "Uncategorized" is no row.
   The UI groups same-named Categories across Environments, so renames and
   deletes take a list of ids and run as one transaction (a rename onto an
-  existing name merges). Folder tint, icon and baked ShaderGradient cover
+  existing name merges). Folder tint, icon, cover image and cover style
   are **appearance** keyed by Category id.
 - **Appearance** — per-Item content type, tint, icon; per-Category and
-  per-Environment tint, icon and cover (`appearance` table, covers as
-  encrypted blobs). Rows are deleted with their owner.
+  per-Environment tint, icon, cover image, cover style and Dither hue
+  source (`appearance` table, cover images as encrypted blobs). Rows are
+  deleted with their owner.
+- **Generated cover** — what a Category, Environment or the avatar shows
+  without a cover image: drawn on the CPU by `covers/` in one of two
+  **cover styles**, **Silk** (default: pastel mesh, satin folds, film
+  grain) or **Dither** (a port of the owner's `dither-shot` script: palette
+  from one hue, 40-step ramp, glow, hash + Bayer dither). A pure function
+  of style, colour source (the tint, unset: the name's default tint; or a
+  photo's dominant hue), pixel size and a seed (FNV-1a of the lowercased
+  name, so same-named Categories match), byte-identical on every platform
+  (own `sin`/`exp`/`ln`, no libm). `Core::cover_image` /
+  `category_cover` / `avatar_cover` draw on first request and cache the
+  PNG as an encrypted blob in `cover_cache`, keyed by owner and size, with
+  the sealed render key (style, source, seed, `RENDERER_VERSION`); a
+  changed key draws again. A cover image (avatar: profile photo) wins over
+  the generated cover, except a Dither cover with hue source `photo`,
+  which takes the image's hue instead of showing it. Cached rows go with
+  their owner. Bump `RENDERER_VERSION` whenever a spec's pixels change.
 - **Settings / profile / flags** — encrypted `kv` rows (`kv.rs`). Unknown
   keys are dropped; a malformed value falls back to its default.
 - **Confidential item** — Touch-ID-gated. The gate lives in core
