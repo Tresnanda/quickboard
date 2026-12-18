@@ -686,10 +686,12 @@ impl AppState {
         changed
     }
 
-    /// Animate a core refresh while the Tray shows it (its rows, the nudge or the commit
-    /// sheet): the change is the user's, though it arrives with no input (`core_link`).
+    /// Animate a core refresh that changes what the Tray puts in the main window (the nudge,
+    /// the commit sheet's rows): it arrives with no input (`core_link`). This reaches only the
+    /// main window's commit, where updates run; the Tray window's own rows can't be animated
+    /// from here, so its actions change the board with the tap instead.
     pub fn tray_animate_refresh(&self, tx: &mut Tx) {
-        if self.tray_open || self.tray_ui.commit.is_some() || self.tray_nudge_shows() {
+        if self.tray_ui.commit.is_some() || self.tray_nudge_shows() {
             tx.animated();
         }
     }
