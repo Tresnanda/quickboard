@@ -798,18 +798,20 @@ impl Core {
     }
 
     /// Put a clip back on the pasteboard (paste/copy), skipped by history.
-    pub fn copy_clip(&self, id: &str, pb: &dyn Pasteboard) -> Result<(), String> {
+    /// Returns its kind (the UI hides the Tray before an image paste).
+    pub fn copy_clip(&self, id: &str, pb: &dyn Pasteboard) -> Result<ClipKind, String> {
         let (kind, _, _) = self.store().clip_parts(id)?;
         match kind {
             ClipKind::Text => {
                 let v = zeroize::Zeroizing::new(self.store().clip_text(id)?);
-                self.write_text_to_pasteboard(pb, &v)
+                self.write_text_to_pasteboard(pb, &v)?;
             }
             ClipKind::Image => {
                 let (_, bytes) = self.store().clip_image(id)?;
-                self.write_image_to_pasteboard(pb, &bytes)
+                self.write_image_to_pasteboard(pb, &bytes)?;
             }
         }
+        Ok(kind)
     }
 
     /// Decrypt an image clip into the drag temp folder for drag-out. Release

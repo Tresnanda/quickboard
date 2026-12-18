@@ -1,12 +1,19 @@
 use std::sync::Arc;
 
-use quickboard_core::{Core, Item};
+use quickboard_core::{
+    AppearanceEntry, AppearancePatch, BackupImport, BackupPreview, Category, Clip, CommitEntry,
+    Core, Environment, Flags, FlagsPatch, Item, LegacyImport, OwnerKind, Profile, ProfilePatch,
+    Settings, SettingsPatch, TrayEntry,
+};
 use tauri::State;
 
 use crate::confidential::TouchId;
+use crate::pasteboard::MacPasteboard;
 
 // Every command here is a thin wrapper: argument mapping plus Tauri/AppKit work.
 // Domain logic, persistence and the Confidential gate live in quickboard-core.
+// Core announces every change itself (`core:*` events, see lib.rs), so no
+// command broadcasts anything.
 
 /// Run a gated core operation on a blocking worker with the Touch ID
 /// authorizer. A confidential item raises the system prompt, which must never
@@ -23,8 +30,28 @@ where
         .map_err(|e| format!("biometric task failed: {e:?}"))?
 }
 
+/// Run a core operation that writes the pasteboard on a blocking worker. An
+/// image write hops to the main thread while core holds its pasteboard lock,
+/// so it must never start on the main thread (where sync commands run).
+async fn off_main<T, F>(core: &Arc<Core>, op: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Core) -> Result<T, String> + Send + 'static,
+{
+    let core = Arc::clone(core);
+    tauri::async_runtime::spawn_blocking(move || op(&core))
+        .await
+        .map_err(|e| format!("pasteboard task failed: {e:?}"))?
+}
+
+fn data_url((mime, bytes): (String, Vec<u8>)) -> String {
+    quickboard_core::files::to_data_url(&mime, &bytes)
+}
+
+// --- Items -------------------------------------------------------------------
+
 /// Core stores milliseconds since format v2; the IPC payload keeps the v0.2.5
-/// shape (seconds) so the React frontend and its backups are unchanged.
+/// shape (seconds) so the React frontend is unchanged.
 #[tauri::command]
 pub fn list_items(core: State<Arc<Core>>) -> Result<Vec<Item>, String> {
     Ok(core
@@ -52,8 +79,9 @@ pub fn add_text_item(
 }
 
 #[tauri::command]
-pub fn list_environments(core: State<Arc<Core>>) -> Result<Vec<String>, String> {
-    core.list_environments()
+pub fn add_file_item(core: State<Arc<Core>>, label: String, category: String,
+                     environment: String, confidential: bool, src_path: String) -> Result<String, String> {
+    core.add_file_item(&label, &category, &environment, confidential, &src_path)
 }
 
 #[tauri::command]
@@ -91,54 +119,18 @@ pub fn delete_item(core: State<Arc<Core>>, id: String) -> Result<(), String> {
     core.delete_item(&id)
 }
 
+/// Put an Item on the pasteboard (board copy, ⌘C in the panel): a text
+/// Item's value or an image file's image. Gated; history skips the write.
 #[tauri::command]
-pub fn list_categories(core: State<Arc<Core>>) -> Result<Vec<String>, String> {
-    core.list_categories()
+pub async fn copy_item(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let pb = MacPasteboard::new(app);
+    gated(core.inner(), move |core, auth| core.copy_item(&id, auth, &pb)).await
 }
 
-/// Persist the clipboard-history buffer, encrypted under the DEK. Callable from
-/// any window (writes originate from main/summon/tray).
-#[tauri::command]
-pub fn clip_history_save(core: State<Arc<Core>>, json: String) -> Result<(), String> {
-    core.save_clip_history(&json)
-}
-
-/// Load + decrypt the clipboard-history buffer (JSON array; `"[]"` when absent).
-#[tauri::command]
-pub fn clip_history_load(core: State<Arc<Core>>) -> Result<String, String> {
-    core.load_clip_history()
-}
-
-#[tauri::command]
-pub fn add_file_item(core: State<Arc<Core>>, label: String, category: String,
-                     environment: String, confidential: bool, src_path: String) -> Result<String, String> {
-    core.add_file_item(&label, &category, &environment, confidential, &src_path)
-}
-
-/// Read any image file the user picked (folder cover) into a `data:` URL.
+/// Read any image file the user picked (folder cover, avatar) into a `data:` URL.
 #[tauri::command]
 pub fn read_image_as_data_url(path: String) -> Result<String, String> {
     quickboard_core::files::read_image_as_data_url(&path)
-}
-
-#[tauri::command]
-pub fn rename_category(core: State<Arc<Core>>, old: String, new: String, environment: Option<String>) -> Result<(), String> {
-    core.rename_category(&old, &new, environment.as_deref())
-}
-
-#[tauri::command]
-pub fn delete_category(core: State<Arc<Core>>, category: String, environment: Option<String>) -> Result<(), String> {
-    core.delete_category(&category, environment.as_deref())
-}
-
-#[tauri::command]
-pub fn rename_environment(core: State<Arc<Core>>, old: String, new: String) -> Result<(), String> {
-    core.rename_environment(&old, &new)
-}
-
-#[tauri::command]
-pub fn delete_environment(core: State<Arc<Core>>, environment: String, reassign_to: String) -> Result<(), String> {
-    core.delete_environment(&environment, &reassign_to)
 }
 
 /// Return a file's bytes as a `data:` URL for in-app display (image covers).
@@ -152,9 +144,271 @@ pub async fn get_image_data_url(core: State<'_, Arc<Core>>, id: String) -> Resul
 
 /// Decrypt a file into the drag temp dir for drag-out. A confidential file
 /// requires a Touch ID unlock before it leaves the vault (gated inside core).
+/// Release the path with `release_drag_files` when the drag ends.
 #[tauri::command]
 pub async fn file_to_temp(core: State<'_, Arc<Core>>, id: String) -> Result<String, String> {
     gated(core.inner(), move |core, auth| core.file_to_temp(&id, auth)).await
+}
+
+// --- Environments, Categories, appearance -----------------------------------
+
+#[tauri::command]
+pub fn list_environments(core: State<Arc<Core>>) -> Result<Vec<Environment>, String> {
+    core.list_environments()
+}
+
+#[tauri::command]
+pub fn list_categories(core: State<Arc<Core>>) -> Result<Vec<Category>, String> {
+    core.list_categories()
+}
+
+#[tauri::command]
+pub fn create_environment(core: State<Arc<Core>>, name: String) -> Result<String, String> {
+    core.create_environment(&name)
+}
+
+#[tauri::command]
+pub fn rename_environment(core: State<Arc<Core>>, id: String, name: String) -> Result<(), String> {
+    core.rename_environment(&id, &name)
+}
+
+#[tauri::command]
+pub fn delete_environment(core: State<Arc<Core>>, id: String, reassign_to: String) -> Result<(), String> {
+    core.delete_environment(&id, &reassign_to)
+}
+
+#[tauri::command]
+pub fn rename_categories(core: State<Arc<Core>>, ids: Vec<String>, name: String) -> Result<(), String> {
+    core.rename_categories(&ids, &name)
+}
+
+#[tauri::command]
+pub fn delete_categories(core: State<Arc<Core>>, ids: Vec<String>) -> Result<(), String> {
+    core.delete_categories(&ids)
+}
+
+#[tauri::command]
+pub fn list_appearance(core: State<Arc<Core>>) -> Result<Vec<AppearanceEntry>, String> {
+    core.list_appearance()
+}
+
+#[tauri::command]
+pub fn set_appearance(core: State<Arc<Core>>, kind: OwnerKind, id: String, patch: AppearancePatch) -> Result<(), String> {
+    core.set_appearance(kind, &id, &patch)
+}
+
+/// Set (a `data:` URL) or remove (`null`) a cover image; stored as an
+/// encrypted blob.
+#[tauri::command]
+pub fn set_cover(core: State<Arc<Core>>, kind: OwnerKind, id: String, data_url: Option<String>) -> Result<(), String> {
+    core.set_cover(kind, &id, data_url.as_deref())
+}
+
+#[tauri::command]
+pub fn get_cover(core: State<Arc<Core>>, kind: OwnerKind, id: String) -> Result<Option<String>, String> {
+    Ok(core.cover(kind, &id)?.map(data_url))
+}
+
+// --- Settings, profile, flags, one-time import ------------------------------
+
+#[tauri::command]
+pub fn get_settings(core: State<Arc<Core>>) -> Result<Settings, String> {
+    core.settings()
+}
+
+#[tauri::command]
+pub fn update_settings(core: State<Arc<Core>>, patch: SettingsPatch) -> Result<Settings, String> {
+    core.update_settings(patch)
+}
+
+#[tauri::command]
+pub fn get_profile(core: State<Arc<Core>>) -> Result<Profile, String> {
+    core.profile()
+}
+
+#[tauri::command]
+pub fn update_profile(core: State<Arc<Core>>, patch: ProfilePatch) -> Result<Profile, String> {
+    core.update_profile(patch)
+}
+
+#[tauri::command]
+pub fn get_flags(core: State<Arc<Core>>) -> Result<Flags, String> {
+    core.flags()
+}
+
+#[tauri::command]
+pub fn update_flags(core: State<Arc<Core>>, patch: FlagsPatch) -> Result<Flags, String> {
+    core.update_flags(patch)
+}
+
+/// The main window's one-time import of the old localStorage (a JSON object
+/// of raw values by key). Ignored after the first success.
+#[tauri::command]
+pub fn import_legacy(core: State<Arc<Core>>, json: String) -> Result<LegacyImport, String> {
+    core.import_legacy(&json)
+}
+
+// --- Clipboard history ------------------------------------------------------
+
+/// Newest first; `capturedAt` in milliseconds.
+#[tauri::command]
+pub fn list_clips(core: State<Arc<Core>>) -> Result<Vec<Clip>, String> {
+    core.list_clips()
+}
+
+#[tauri::command]
+pub fn remove_clips(core: State<Arc<Core>>, ids: Vec<String>) -> Result<(), String> {
+    core.remove_clips(&ids)
+}
+
+/// Remove clips captured at or after `since` (ms), or all; returns their ids.
+#[tauri::command]
+pub fn clear_clips(core: State<Arc<Core>>, since: Option<i64>) -> Result<Vec<String>, String> {
+    core.clear_clips(since)
+}
+
+#[tauri::command]
+pub fn restore_clips(core: State<Arc<Core>>, ids: Vec<String>) -> Result<(), String> {
+    core.restore_clips(&ids)
+}
+
+#[tauri::command]
+pub fn clip_thumbnail(core: State<Arc<Core>>, id: String) -> Result<String, String> {
+    core.clip_thumbnail(&id).map(data_url)
+}
+
+#[tauri::command]
+pub fn clip_image(core: State<Arc<Core>>, id: String) -> Result<String, String> {
+    core.clip_image(&id).map(data_url)
+}
+
+#[tauri::command]
+pub fn clip_to_temp(core: State<Arc<Core>>, id: String) -> Result<String, String> {
+    core.clip_to_temp(&id)
+}
+
+#[tauri::command]
+pub async fn copy_clip(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let pb = MacPasteboard::new(app);
+    off_main(core.inner(), move |core| core.copy_clip(&id, &pb).map(|_| ())).await
+}
+
+// --- Tray ---------------------------------------------------------------------
+
+#[tauri::command]
+pub fn tray_entries(core: State<Arc<Core>>) -> Result<Vec<TrayEntry>, String> {
+    core.tray_entries()
+}
+
+#[tauri::command]
+pub fn tray_lanes(core: State<Arc<Core>>) -> Result<Vec<String>, String> {
+    core.tray_lanes()
+}
+
+#[tauri::command]
+pub fn tray_add_item(core: State<Arc<Core>>, item_id: String, label: String) -> Result<Option<String>, String> {
+    core.tray_add_item(&item_id, &label)
+}
+
+#[tauri::command]
+pub fn tray_add_text(core: State<Arc<Core>>, label: String, value: String, is_url: bool,
+                     lane: Option<String>, transient: bool) -> Result<String, String> {
+    core.tray_add_text(&label, &value, is_url, lane.as_deref(), transient)
+}
+
+/// Stage bytes dropped onto the Tray (a `data:` URL) as an encrypted file.
+#[tauri::command]
+pub fn tray_add_data_url(core: State<Arc<Core>>, data_url: String, name: String, label: String,
+                         lane: Option<String>) -> Result<String, String> {
+    core.tray_add_data_url(&data_url, &name, &label, lane.as_deref())
+}
+
+#[tauri::command]
+pub fn tray_add_clip(core: State<Arc<Core>>, clip_id: String, lane: Option<String>, transient: bool) -> Result<String, String> {
+    core.tray_add_clip(&clip_id, lane.as_deref(), transient)
+}
+
+#[tauri::command]
+pub fn tray_remove(core: State<Arc<Core>>, ids: Vec<String>) -> Result<(), String> {
+    core.tray_remove(&ids)
+}
+
+#[tauri::command]
+pub fn tray_clear(core: State<Arc<Core>>) -> Result<Vec<String>, String> {
+    core.tray_clear()
+}
+
+/// Undo a remove/clear: `lanes` (when given) becomes the lane list and
+/// `entry_lanes` puts entries back in their lanes.
+#[tauri::command]
+pub fn tray_restore(core: State<Arc<Core>>, ids: Vec<String>, lanes: Option<Vec<String>>,
+                    entry_lanes: Vec<(String, Option<String>)>) -> Result<(), String> {
+    core.tray_restore(&ids, lanes.as_deref(), &entry_lanes)
+}
+
+#[tauri::command]
+pub fn tray_move(core: State<Arc<Core>>, ids: Vec<String>, lane: Option<String>) -> Result<(), String> {
+    core.tray_move(&ids, lane.as_deref())
+}
+
+#[tauri::command]
+pub fn tray_add_lane(core: State<Arc<Core>>, name: String) -> Result<(), String> {
+    core.tray_add_lane(&name)
+}
+
+#[tauri::command]
+pub fn tray_rename_lane(core: State<Arc<Core>>, old: String, new: String) -> Result<(), String> {
+    core.tray_rename_lane(&old, &new)
+}
+
+#[tauri::command]
+pub fn tray_remove_lane(core: State<Arc<Core>>, name: String) -> Result<(), String> {
+    core.tray_remove_lane(&name)
+}
+
+#[tauri::command]
+pub fn tray_discard(core: State<Arc<Core>>, ids: Vec<String>) -> Result<(), String> {
+    core.tray_discard(&ids)
+}
+
+/// Commit Shelf entries to the board in one transaction; returns Item ids.
+#[tauri::command]
+pub fn tray_commit(core: State<Arc<Core>>, entries: Vec<CommitEntry>, environment: String,
+                   category: String) -> Result<Vec<String>, String> {
+    core.tray_commit(&entries, &environment, &category)
+}
+
+#[tauri::command]
+pub fn tray_image(core: State<Arc<Core>>, id: String) -> Result<String, String> {
+    core.tray_image(&id).map(data_url)
+}
+
+#[tauri::command]
+pub fn tray_file_to_temp(core: State<Arc<Core>>, id: String) -> Result<String, String> {
+    core.tray_file_to_temp(&id)
+}
+
+/// Delete drag-out temp files once the drag has ended.
+#[tauri::command]
+pub fn release_drag_files(core: State<Arc<Core>>, paths: Vec<String>) -> u32 {
+    core.release_drag_files(&paths)
+}
+
+// --- Backup -------------------------------------------------------------------
+
+#[tauri::command]
+pub fn export_backup(core: State<Arc<Core>>, path: String, app_version: Option<String>) -> Result<usize, String> {
+    core.export_backup(std::path::Path::new(&path), app_version.as_deref())
+}
+
+#[tauri::command]
+pub fn preview_backup(core: State<Arc<Core>>, path: String) -> Result<BackupPreview, String> {
+    core.preview_backup(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn import_backup(core: State<Arc<Core>>, path: String) -> Result<BackupImport, String> {
+    core.import_backup(std::path::Path::new(&path))
 }
 
 /// Phase 1 "Summon anywhere": dismiss the panel and paste the value (already on the
@@ -210,8 +464,8 @@ fn paste_at_cursor(app: &tauri::AppHandle) -> Result<(), String> {
     rx.recv().map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub fn summon_paste(app: tauri::AppHandle) -> Result<(), String> {
+/// Hide the panel and send ⌘V to the app it was summoned over.
+fn summon_paste(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(win) = app.get_webview_window("summon") {
         let _ = win.hide();
@@ -219,45 +473,20 @@ pub fn summon_paste(app: tauri::AppHandle) -> Result<(), String> {
     paste_at_cursor(&app)
 }
 
+/// Paste an Item at the cursor from the panel: its text, or an image file's
+/// image (Touch ID first when Confidential), then dismiss and send ⌘V.
 #[tauri::command]
-pub async fn summon_paste_image(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
-    // Gated inside core: a confidential image needs Touch ID before it's read.
-    let bytes = gated(core.inner(), move |core, auth| core.read_image(&id, auth)).await?;
+pub async fn summon_paste_item(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let pb = MacPasteboard::new(app.clone());
+    gated(core.inner(), move |core, auth| core.copy_item(&id, auth, &pb)).await?;
+    summon_paste(app)
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.run_on_main_thread(move || {
-            use objc2::AnyThread;
-            use objc2_app_kit::{NSImage, NSPasteboard, NSPasteboardTypeTIFF};
-            use objc2_foundation::NSData;
-
-            let result = (|| {
-                let data = NSData::from_vec(bytes);
-                let image = NSImage::initWithData(NSImage::alloc(), &data)
-                    .ok_or_else(|| "failed to decode image".to_string())?;
-                let tiff = image.TIFFRepresentation()
-                    .ok_or_else(|| "failed to encode image for pasteboard".to_string())?;
-                let pb = NSPasteboard::generalPasteboard();
-                pb.clearContents();
-                let tiff_type = unsafe { NSPasteboardTypeTIFF };
-                if !pb.setData_forType(Some(&tiff), tiff_type) {
-                    return Err("failed to write pasteboard".to_string());
-                }
-                Ok(())
-            })();
-            let _ = tx.send(result);
-        })
-        .map_err(|e| e.to_string())?;
-        rx.recv().map_err(|e| e.to_string())??;
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = bytes;
-        return Err("image paste is only supported on macOS".to_string());
-    }
-
+/// Paste a clip at the cursor from the panel.
+#[tauri::command]
+pub async fn summon_paste_clip(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let pb = MacPasteboard::new(app.clone());
+    off_main(core.inner(), move |core| core.copy_clip(&id, &pb)).await?;
     summon_paste(app)
 }
 
@@ -304,160 +533,6 @@ pub fn write_drag_icon(core: State<Arc<Core>>, data_url: String) -> Result<Strin
 pub fn stage_text_file(core: State<Arc<Core>>, label: String, value: String) -> Result<String, String> {
     core.stage_text_file(&label, &value)
 }
-
-/// Write a blob dropped into the webview to the durable staged dir so it can be
-/// staged on the tray like any other file. A browser image drag carries bytes (a
-/// `data:` URL), not a path — and with native drag-drop disabled on the tray,
-/// Finder files arrive as bytes too.
-#[tauri::command]
-pub fn stage_blob_file(core: State<Arc<Core>>, data_url: String, name: String) -> Result<String, String> {
-    core.stage_blob_file(&data_url, &name)
-}
-
-/// Copy an already-written file (a Clipboard-lane image lives in the ephemeral clip
-/// temp dir) into the durable staged dir, so a Shelf entry that references it
-/// survives temp reaping. `mime` backfills an extension when `name` has none.
-#[tauri::command]
-pub fn persist_staged_file(core: State<Arc<Core>>, path: String, name: String, mime: Option<String>) -> Result<String, String> {
-    core.persist_staged_file(&path, &name, mime.as_deref())
-}
-
-/// Return the subset of `paths` that still exist on disk — lets the tray prune
-/// entries whose staged bytes were already reaped (they're unrecoverable).
-#[tauri::command]
-pub fn existing_paths(paths: Vec<String>) -> Vec<String> {
-    quickboard_core::staging::existing_paths(paths)
-}
-
-/// Delete staged files no longer referenced by the tray. Run on startup.
-#[tauri::command]
-pub fn sweep_staged_files(core: State<Arc<Core>>, keep: Vec<String>) -> Result<u32, String> {
-    Ok(core.sweep_staged_files(keep))
-}
-
-/// Delete plaintext temp files (drag-out decrypts, clipboard captures) no
-/// longer referenced by the tray/clipboard. Run on startup.
-#[tauri::command]
-pub fn sweep_temp_files(core: State<Arc<Core>>, keep: Vec<String>) -> Result<u32, String> {
-    Ok(core.sweep_temp_files(keep))
-}
-
-/// Whether the clipboard-history watcher captures copies. The poll thread runs
-/// always but only reads + emits when this is on (toggled by the opt-in setting),
-/// so a disabled history never even reads the pasteboard contents.
-pub static CLIP_WATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[tauri::command]
-pub fn set_clipboard_watch(enabled: bool) {
-    CLIP_WATCH.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Background pasteboard poll for the Clipboard lane. Emits `clipboard:new`
-/// { value, isUrl, sourceApp } for each fresh copy while enabled — skipping password-manager
-/// / transient copies and whatever was already on the clipboard at launch.
-#[cfg(target_os = "macos")]
-pub fn start_clipboard_watch(app: tauri::AppHandle) {
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWorkspace};
-    use std::sync::atomic::Ordering;
-    use tauri::Emitter;
-    fn frontmost_app_name() -> Option<String> {
-        NSWorkspace::sharedWorkspace()
-            .frontmostApplication()
-            .and_then(|front| front.localizedName())
-            .map(|name| name.to_string())
-            .filter(|name| !name.trim().is_empty())
-    }
-    std::thread::spawn(move || {
-        let mut last: isize = -1;
-        let mut last_frontmost_app = frontmost_app_name();
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(600));
-            // While history is off (the default) the thread stays fully idle — no
-            // AppKit frontmost query, no pasteboard read. Forgetting `last` means the
-            // first poll after re-enable is treated as "pre-existing" and skipped.
-            if !CLIP_WATCH.load(Ordering::Relaxed) {
-                last = -1;
-                continue;
-            }
-            let current_frontmost_app = frontmost_app_name();
-            // ponytail: stable-app heuristic; omit source if the user switched apps between polls.
-            let source_app = if current_frontmost_app == last_frontmost_app { current_frontmost_app.clone() } else { None };
-            last_frontmost_app = current_frontmost_app;
-            let pb = NSPasteboard::generalPasteboard();
-            let cc = pb.changeCount();
-            if cc == last {
-                continue;
-            }
-            let first = last == -1;
-            last = cc;
-            // skip the pre-existing clipboard (fresh enable or thread start)
-            if first {
-                continue;
-            }
-            // skip password-manager / transient / auto-generated copies
-            let mut concealed = false;
-            if let Some(types) = pb.types() {
-                let n = types.count();
-                for i in 0..n {
-                    let s = types.objectAtIndex(i).to_string();
-                    if quickboard_core::clipboard::is_concealed_type(&s) {
-                        concealed = true;
-                        break;
-                    }
-                }
-            }
-            if concealed {
-                continue;
-            }
-            // Prefer text; fall back to image data (screenshots, "Copy Image", etc.)
-            let string_type = unsafe { NSPasteboardTypeString };
-            if let Some(text) = pb.stringForType(string_type) {
-                let value = text.to_string();
-                let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    let is_url = quickboard_core::clipboard::is_url(trimmed);
-                    let _ = app.emit("clipboard:new", serde_json::json!({ "kind": "text", "value": value, "isUrl": is_url, "sourceApp": source_app }));
-                    continue;
-                }
-            }
-            if let Some(path) = capture_clipboard_image(&app, &pb) {
-                let _ = app.emit("clipboard:new", serde_json::json!({ "kind": "image", "path": path, "sourceApp": source_app }));
-            }
-        }
-    });
-}
-
-/// Pull image data off the pasteboard, transcode to PNG, and stash it in a fresh
-/// temp subdir. Returns the file path the Clipboard lane references for
-/// preview/paste/stage/drag. PNG preferred; a TIFF-only pasteboard is transcoded.
-#[cfg(target_os = "macos")]
-fn capture_clipboard_image(app: &tauri::AppHandle, pb: &objc2_app_kit::NSPasteboard) -> Option<String> {
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
-    use objc2_foundation::NSDictionary;
-    use tauri::Manager;
-
-    let png_type = unsafe { NSPasteboardTypePNG };
-    let png_bytes: Vec<u8> = if let Some(data) = pb.dataForType(png_type) {
-        data.to_vec()
-    } else {
-        let tiff_type = unsafe { NSPasteboardTypeTIFF };
-        let tiff = pb.dataForType(tiff_type)?;
-        let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
-        let props = NSDictionary::new();
-        let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
-        png.to_vec()
-    };
-    if png_bytes.is_empty() {
-        return None;
-    }
-
-    // Core writes it to <temp>/quickboard-clip/<stamp:x>/clip.png.
-    let core = app.try_state::<std::sync::Arc<quickboard_core::Core>>()?;
-    core.write_clip_capture(&png_bytes).ok()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn start_clipboard_watch(_app: tauri::AppHandle) {}
 
 /// Native multi-item drag — files AND text in a single NSDraggingSession, so each
 /// drop target reads whichever representation it understands (Finder → files + a
@@ -645,86 +720,36 @@ pub fn hide_tray(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Put the value on the pasteboard, then paste it at the cursor. Browser clipboard
-/// writes can fail from the non-key tray panel, so this path stays native.
+/// Paste a Shelf text entry at the cursor. Browser clipboard writes can fail
+/// from the non-key tray panel, so this path stays native.
 #[tauri::command]
-pub fn tray_paste(app: tauri::AppHandle, value: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-        use objc2_foundation::NSString;
-        let pb = NSPasteboard::generalPasteboard();
-        pb.clearContents();
-        let string_type = unsafe { NSPasteboardTypeString };
-        if !pb.setString_forType(&NSString::from_str(&value), string_type) {
-            return Err("failed to write pasteboard".to_string());
-        }
-    }
+pub async fn tray_paste_entry(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let pb = MacPasteboard::new(app.clone());
+    gated(core.inner(), move |core, auth| core.copy_tray_entry(&id, auth, &pb)).await?;
     paste_at_cursor(&app)
 }
 
-/// Decode image bytes and write them to the general pasteboard as TIFF, on the main
-/// thread (AppKit image work). Shared by the tray + summon image-paste commands.
-#[cfg(target_os = "macos")]
-fn put_image_on_pasteboard(app: &tauri::AppHandle, bytes: Vec<u8>) -> Result<(), String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        use objc2::AnyThread;
-        use objc2_app_kit::{NSImage, NSPasteboard, NSPasteboardTypeTIFF};
-        use objc2_foundation::NSData;
-        let result = (|| {
-            let data = NSData::from_vec(bytes);
-            let image = NSImage::initWithData(NSImage::alloc(), &data).ok_or_else(|| "failed to decode image".to_string())?;
-            let tiff = image.TIFFRepresentation().ok_or_else(|| "failed to encode image for pasteboard".to_string())?;
-            let pb = NSPasteboard::generalPasteboard();
-            pb.clearContents();
-            let tiff_type = unsafe { NSPasteboardTypeTIFF };
-            if !pb.setData_forType(Some(&tiff), tiff_type) {
-                return Err("failed to write pasteboard".to_string());
-            }
-            Ok(())
-        })();
-        let _ = tx.send(result);
-    })
-    .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?
+/// Paste a board Item's text at the cursor from the Tray (Touch ID first when
+/// Confidential).
+#[tauri::command]
+pub async fn tray_paste_item(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let pb = MacPasteboard::new(app.clone());
+    gated(core.inner(), move |core, auth| core.copy_item(&id, auth, &pb)).await?;
+    paste_at_cursor(&app)
 }
 
-/// Put a Clipboard-lane image (by temp-file path) on the pasteboard, then paste it
-/// at the cursor — the image twin of `tray_paste`.
+/// Paste a clip at the cursor from the Tray; an image hides the Tray first.
 #[tauri::command]
-pub fn tray_paste_image(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        use tauri::Manager;
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        put_image_on_pasteboard(&app, bytes)?;
+pub async fn tray_paste_clip(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    use tauri::Manager;
+    let pb = MacPasteboard::new(app.clone());
+    let kind = off_main(core.inner(), move |core| core.copy_clip(&id, &pb)).await?;
+    if kind == quickboard_core::ClipKind::Image {
         if let Some(win) = app.get_webview_window("tray") {
             let _ = win.hide();
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        return Err("image paste is only supported on macOS".to_string());
-    }
     paste_at_cursor(&app)
-}
-
-/// Summon-panel twin of `tray_paste_image`: write the image, then paste + dismiss.
-#[tauri::command]
-pub fn summon_paste_image_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        put_image_on_pasteboard(&app, bytes)?;
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        return Err("image paste is only supported on macOS".to_string());
-    }
-    summon_paste(app)
 }
 
 /// Whether quickboard has macOS Accessibility permission — required for the
@@ -754,17 +779,4 @@ pub fn open_accessibility_settings() {
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
             .spawn();
     }
-}
-
-/// Write a UTF-8 text file to a user-chosen path (backup export).
-/// Path comes from the OS save dialog — same trust level as other path-taking commands.
-#[tauri::command]
-pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
-    quickboard_core::files::save_text_file(&path, &contents)
-}
-
-/// Read a UTF-8 text file from a user-chosen path (backup import).
-#[tauri::command]
-pub fn read_text_file(path: String) -> Result<String, String> {
-    quickboard_core::files::read_text_file(&path)
 }
