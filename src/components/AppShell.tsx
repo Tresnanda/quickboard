@@ -15,6 +15,7 @@ import { UpdateBanner } from "./UpdateBanner";
 import { TrayNudge } from "./TrayNudge";
 import { UpgradeNotices } from "./UpgradeNotices";
 import { checkForUpdate } from "../lib/updater";
+import { trayStore } from "../lib/tray";
 import { Onboarding } from "./Onboarding";
 import { useConfetti } from "./Confetti";
 import { useToast } from "./Toast";
@@ -65,9 +66,13 @@ export function AppShell() {
 
   // The tray's "Save to board" lives in another webview, so it brings this window
   // forward (open_commit) and asks us to open the batch-commit modal here — the
-  // commit must happen in this context for the board to refresh.
+  // commit must happen in this context for the board to refresh. A clip's
+  // "Save" stages a commit-only Shelf entry the moment before it asks, and this
+  // event can beat that entry's core:tray refetch: an empty sheet closes itself
+  // at once. So fetch the Shelf first.
   useEffect(() => {
-    const un = listen<{ ids: string[]; category: string }>("board:commit-tray", (e) => {
+    const un = listen<{ ids: string[]; category: string }>("board:commit-tray", async (e) => {
+      await trayStore.load();
       setCommitIds(e.payload?.ids ?? []);
       setCommitCategory(e.payload?.category ?? "");
       setCommitOpen(true);
