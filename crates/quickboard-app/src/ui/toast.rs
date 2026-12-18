@@ -126,6 +126,7 @@ impl Toasts {
                 .items_center()
                 .radius(radius::FULL)
                 .fill(color(c::ELEV))
+                .border_layout()
                 .border(1.0, color(Rgba::black(0.06)))
                 .transition(Transition::asymmetric(
                     Transition::offset(0.0, t::ENTER_Y)

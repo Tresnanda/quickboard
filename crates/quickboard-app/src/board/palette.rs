@@ -62,6 +62,7 @@ pub fn palette(s: &AppState, pl: &Palette, fx: Fx, window: (f32, f32)) -> Vec<El
         .px(p::PAD_X)
         .gap(p::SEARCH_GAP)
         .items_center()
+        .border_layout()
         .border_sides([0.0, 0.0, 1.0, 0.0], color(c::HAIR))
         .child(icon(Icon::Search, ss, sstroke, c::FAINTER))
         .child(
@@ -169,6 +170,7 @@ pub fn palette(s: &AppState, pl: &Palette, fx: Fx, window: (f32, f32)) -> Vec<El
             .label("Quick find")
             .radius(p::RADIUS)
             .fill(color(c::ELEV))
+            .border_layout()
             .border(1.0, color(c::HAIR))
             .clip_rounded(p::RADIUS)
             .on_key_preview(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.palette_key(ev, tx))

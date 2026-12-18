@@ -109,20 +109,15 @@ pub fn detail(s: &AppState, dt: &Detail, fx: Fx, window: (f32, f32)) -> Vec<El> 
     }
     let (hs, hstroke) = ic::HEADER;
     let id = item.id.clone();
-    let star = icon_button(
+    let _ = hstroke;
+    let star = crate::ui::button::glyph_button(
         "detail-pin",
         if item.pinned {
             "Remove from favorites"
         } else {
             "Add to favorites"
         },
-        Icon::Star,
-        (hs, hstroke),
-        if item.pinned {
-            c::INK
-        } else {
-            Rgba::hex(0x9b9ba1)
-        },
+        crate::ui::star::star(item.pinned, hs, Rgba::hex(0x9b9ba1)),
         m::HEADER_BUTTON,
         radius::FULL,
     )
@@ -169,6 +164,7 @@ pub fn detail(s: &AppState, dt: &Detail, fx: Fx, window: (f32, f32)) -> Vec<El> 
                 .mb(d::BADGE_MB)
                 .radius(d::BADGE_RADIUS)
                 .fill(color(c::ELEV))
+                .border_layout()
                 .border(1.0, color(Rgba::black(0.06)))
                 .justify_center()
                 .items_center()
@@ -288,6 +284,7 @@ fn value_shell() -> El {
         .py(d::VALUE_PAD_Y)
         .radius(d::VALUE_RADIUS)
         .fill(color(Rgba::hex(0xf5f5f8)))
+        .border_layout()
         .border(1.0, color(c::HAIR_SOFT))
 }
 
@@ -333,6 +330,7 @@ fn value_box(s: &AppState, dt: &Detail, item: &Item, kind: ContentType, fx: Fx) 
             .child(
                 el().size(d::FINGERPRINT_RING, d::FINGERPRINT_RING)
                     .radius(radius::FULL)
+                    .border_layout()
                     .border(d::FINGERPRINT_BORDER, color(ink::FINGERPRINT_RING))
                     .justify_center()
                     .items_center()
@@ -402,6 +400,7 @@ fn action_row(s: &AppState, dt: &Detail, item: &Item, fx: Fx) -> El {
             t::button::ICON_RADIUS,
         )
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::HAIR));
         fx.press(e, t::button::PRESS_SCALE)
     };
@@ -565,6 +564,7 @@ fn customize(s: &AppState, item: &Item, fx: Fx) -> El {
         .padding(d::POPOVER_PAD)
         .radius(d::POPOVER_RADIUS)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::HAIR))
         .anchored("detail-customize", Side::Top, Align::Start, 8.0)
         .modal_tx(true, |s: &mut AppState, _| {

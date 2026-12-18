@@ -70,6 +70,7 @@ fn list(s: &AppState, fx: Fx, window: (f32, f32), key: &str, items: &[&Item]) ->
         .w_full()
         .radius(r::LIST_RADIUS)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::HAIR))
         .clip_rounded(r::LIST_RADIUS)
         .motion(layout.enter_spring())
@@ -192,6 +193,7 @@ pub fn item_row(s: &AppState, fx: Fx, window: (f32, f32), item: &Item) -> El {
             .child(
                 el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .radius(r::THUMB_RADIUS)
+                    .border_layout()
                     .border(1.0, color(Rgba::black(0.10))),
             ),
         None => tile.child(icon(data::item_icon(s, item), rs, rstroke, tint.tile_ink)),
@@ -316,17 +318,14 @@ fn row_actions(s: &AppState, fx: Fx, item: &Item, copied: bool) -> El {
         ));
     }
     let id = item.id.clone();
-    let star = if item.pinned { c::INK } else { c::FAINTER };
-    let pin = crate::ui::button::icon_button(
+    let pin = crate::ui::button::glyph_button(
         format!("pin-{}", item.id),
         if item.pinned {
             "Remove from favorites"
         } else {
             "Add to favorites"
         },
-        Icon::Star,
-        (as_, astroke),
-        star,
+        crate::ui::star::star(item.pinned, as_, c::FAINTER),
         r::ACTION,
         r::ACTION_RADIUS,
     )
@@ -352,6 +351,7 @@ fn empty_state(fx: Fx, filtered: bool) -> El {
         el().size(em::TILE, em::TILE)
             .radius(em::TILE_RADIUS)
             .fill(color(c::ELEV))
+            .border_layout()
             .border(1.0, color(c::HAIR))
             .justify_center()
             .items_center()

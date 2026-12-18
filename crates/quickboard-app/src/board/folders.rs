@@ -80,6 +80,7 @@ fn card(s: &AppState, fx: Fx, name: &str, count: usize, width: f32) -> El {
         .padding(f::PAD)
         .radius(f::RADIUS)
         .fill(color(tint.tint().tile))
+        .border_layout()
         .border(1.0, color(f::BORDER))
         .clip_rounded(f::RADIUS);
     if let Some(img) = cover {
@@ -185,6 +186,7 @@ fn shape(name: &str, count: usize, width: f32) -> El {
             row()
                 .mt(f::FOOTER_MT)
                 .pt(f::FOOTER_PT)
+                .border_layout()
                 .border_sides([1.0, 0.0, 0.0, 0.0], color(Rgba::black(0.05)))
                 .child(
                     text("Folder")

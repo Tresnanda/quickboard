@@ -38,6 +38,7 @@ pub fn swatch(
         .justify_center()
         .items_center()
         .fill(color(t.card))
+        .border_layout()
         .border(1.0, color(overlay::HAIRLINE));
     if chosen {
         e = e
@@ -80,6 +81,7 @@ pub fn icon_cell(key: impl Into<String>, label: &str, i: Icon, chosen: bool, fx:
         .radius(p::ICON_CELL_RADIUS)
         .justify_center()
         .items_center()
+        .border_layout()
         .border(
             1.0,
             color(if chosen {

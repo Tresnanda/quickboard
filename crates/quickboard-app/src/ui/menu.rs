@@ -86,6 +86,7 @@ pub fn menu(
         .padding(m::PAD)
         .radius(m::RADIUS)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::HAIR))
         .focus_group()
         .anchored(anchor.to_owned(), Side::Bottom, align, m::OFFSET)

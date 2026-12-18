@@ -63,6 +63,7 @@ fn shell(s: &AppState, fx: Fx, window: (f32, f32), main: El) -> El {
         .min_h(0.0)
         .radius(radius::SHELL)
         .fill(color(c::BOARD))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .clip_rounded(radius::SHELL)
         .child(main)
@@ -257,6 +258,7 @@ fn sidebar(s: &AppState, fx: Fx) -> El {
         .min_h(0.0)
         .radius(radius::SHELL)
         .fill(color(c::SIDEBAR))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .clip_rounded(radius::SHELL)
         .child(
@@ -531,6 +533,7 @@ fn profile_card(s: &AppState, fx: Fx) -> El {
         tx::AVATAR_INITIAL,
         p.photo.is_some(),
     )
+    .border_layout()
     .border(1.0, color(quickboard_theme::Rgba::black(0.05)));
     let (cs, cstroke) = ic::PROFILE_CHEVRON;
     let card = row()
@@ -546,6 +549,7 @@ fn profile_card(s: &AppState, fx: Fx) -> El {
         .items_center()
         .radius(sb::PROFILE_RADIUS)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .child(avatar)
         .child(
@@ -744,6 +748,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
         .items_center()
         .radius(h::CONTROL_RADIUS)
         .fill(color(ink::SEARCH_BG))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .child(icon(Icon::Search, ss, sstroke, c::FAINTER))
         .child(
@@ -778,6 +783,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
         .items_center()
         .radius(h::CONTROL_RADIUS)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .child(icon(
             Icon::SlidersHorizontal,
@@ -810,6 +816,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
         .items_center()
         .radius(h::CONTROL_RADIUS)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .child(icon(Icon::Layers, cs, cstroke, literal::NAV_ICON))
         .child(

@@ -120,9 +120,13 @@ impl Button {
         e = match self.variant {
             Variant::Ink => with_shadow(e.fill(color(c::INK)), shadow::INK),
             Variant::Danger => with_shadow(e.fill(color(literal::DANGER)), shadow::INK),
-            Variant::Outline => e.fill(color(c::ELEV)).border(1.0, color(c::BORDER)),
+            Variant::Outline => e
+                .fill(color(c::ELEV))
+                .border_layout()
+                .border(1.0, color(c::BORDER)),
             Variant::DangerSoft => e
                 .fill(color(quickboard_theme::board::ink::DANGER_SOFT_BG))
+                .border_layout()
                 .border(1.0, color(quickboard_theme::board::ink::DANGER_SOFT_BORDER)),
             Variant::DangerGhost => fx.hover_fill(e, literal::DANGER.with_alpha(0.07)),
         };
@@ -155,6 +159,17 @@ pub fn icon_button(
     box_size: f32,
     radius: f32,
 ) -> El {
+    glyph_button(key, label, glyph(i, size.0, size.1, ink), box_size, radius)
+}
+
+/// [`icon_button`] around any glyph element (the filled favourite star, say).
+pub fn glyph_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    glyph: El,
+    box_size: f32,
+    radius: f32,
+) -> El {
     let label = label.into();
     row()
         .key(key.into())
@@ -167,7 +182,7 @@ pub fn icon_button(
         .radius(radius)
         .justify_center()
         .items_center()
-        .child(glyph(i, size.0, size.1, ink))
+        .child(glyph)
 }
 
 /// The round close (✕) button on a modal's header: white/70 glass, 28 pt.

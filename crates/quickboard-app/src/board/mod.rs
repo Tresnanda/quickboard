@@ -415,7 +415,7 @@ impl AppState {
             done: None,
             combo: None,
         });
-        tx.focus("sheet-label", false);
+        tx.focus_when_shown("sheet-label", true);
     }
 
     /// The detail modal's Edit: the sheet for Item `id`, its value read through core (Touch ID
@@ -448,7 +448,7 @@ impl AppState {
         if item.kind == quickboard_core::Kind::Text {
             self.load_sheet_value(item.id.clone());
         }
-        tx.focus("sheet-label", false);
+        tx.focus_when_shown("sheet-label", true);
     }
 
     pub fn close_sheet(&mut self) {
@@ -484,7 +484,7 @@ impl AppState {
         let mut query = TextEdit::new("");
         query.focused = true;
         self.ui.palette = Some(Palette { query, idx: 0 });
-        tx.focus("palette-query", false);
+        tx.focus_when_shown("palette-query", false);
     }
 
     pub fn close_palette(&mut self) {
@@ -525,7 +525,7 @@ impl AppState {
             busy: false,
             icon_pops: 0,
         });
-        tx.focus("env-name", false);
+        tx.focus_when_shown("env-name", true);
     }
 
     pub fn close_env_modal(&mut self) {
@@ -539,7 +539,7 @@ impl AppState {
             input: TextEdit::new(name),
             busy: false,
         });
-        tx.focus("folder-name", false);
+        tx.focus_when_shown("folder-name", true);
     }
 
     pub fn close_folder_editor(&mut self) {
@@ -556,7 +556,7 @@ impl AppState {
             tint: TintName::from_key(&p.tint).unwrap_or(TintName::Violet),
             photo: p.photo.clone(),
         });
-        tx.focus("profile-name", false);
+        tx.focus_when_shown("profile-name", true);
     }
 
     pub fn close_profile(&mut self) {
@@ -710,7 +710,7 @@ impl AppState {
                 .get_or_insert_with(|| Timer::new(t::banner::AX_POLL_SECONDS));
             if timer.due(now, tx) {
                 self.ui.ax_check = None;
-                if crate::platform::accessibility_trusted() {
+                if self.accessibility_trusted() {
                     self.ui.ax_granted = true;
                     changed = true;
                 }
@@ -731,13 +731,17 @@ impl AppState {
         changed
     }
 
-    /// Accessibility, the quarantine notice: read once core is open.
-    fn check_notices(&mut self) {
-        self.ui.ax_granted = self
-            .launch
+    /// Whether Accessibility is granted: the OS's answer, or the demo run's stand-in.
+    fn accessibility_trusted(&self) -> bool {
+        self.launch
             .demo_flags
             .ax_granted
-            .unwrap_or_else(crate::platform::accessibility_trusted);
+            .unwrap_or_else(crate::platform::accessibility_trusted)
+    }
+
+    /// Accessibility, the quarantine notice: read once core is open.
+    fn check_notices(&mut self) {
+        self.ui.ax_granted = self.accessibility_trusted();
         if let Some(u) = &self.launch.demo_flags.update {
             self.ui.update = Update::Available(u.clone());
         }

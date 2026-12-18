@@ -56,6 +56,7 @@ pub fn sheet(s: &AppState, sh: &Sheet, fx: Fx, window: (f32, f32)) -> Vec<El> {
             .padding(m::FRAME)
             .radius(radius::MODAL)
             .fill(color(ink::SHEET_BG))
+            .border_layout()
             .border(1.0, color(ink::SHEET_BORDER))
             .clip_rounded(radius::MODAL)
             .child(preview(s, sh, fx))
@@ -230,6 +231,7 @@ fn body(s: &AppState, sh: &Sheet, fx: Fx) -> El {
         .py(m::SHEET_BODY_PAD_Y)
         .radius(radius::INNER)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(ink::SHEET_BODY_BORDER));
     let mut step = 0;
     if sh.edit.is_none() {
@@ -430,6 +432,7 @@ fn suggestions(s: &AppState, sh: &Sheet, which: ComboField, fx: Fx) -> Option<El
         .padding(4.0)
         .radius(12.0)
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::HAIR))
         .anchored(anchor, Side::Bottom, Align::Start, 5.0)
         .transition(Transition::offset(0.0, -4.0).combined(Transition::opacity()))
@@ -479,6 +482,7 @@ fn file_picker(sh: &Sheet, fx: Fx) -> El {
             .items_center()
             .radius(radius::PILL)
             .fill(color(Rgba::hex(0xf5f5f8)))
+            .border_layout()
             .border(1.0, color(c::BORDER))
             .child(icon(Icon::Paperclip, ps, pstroke, c::MUTED))
             .child(
@@ -518,6 +522,7 @@ fn file_picker(sh: &Sheet, fx: Fx) -> El {
         .items_center()
         .radius(radius::PILL)
         .fill(color(c::INPUT_BG))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .border_dash(4.0, 3.0)
         .child(icon(Icon::Paperclip, ps, pstroke, c::MUTED))
@@ -548,11 +553,13 @@ fn confidential_row(on: bool, fx: Fx) -> El {
         .items_center()
         .radius(cf::RADIUS)
         .fill(color(c::INPUT_BG))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .child(
             el().size(cf::TILE, cf::TILE)
                 .radius(cf::TILE_RADIUS)
                 .fill(color(c::ELEV))
+                .border_layout()
                 .border(1.0, color(Rgba::black(0.05)))
                 .justify_center()
                 .items_center()

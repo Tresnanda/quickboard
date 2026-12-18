@@ -28,6 +28,7 @@ fn base(edit: &TextEdit, key: &str, label: &str, placeholder: &str, style: TextS
         .px(space::INPUT_PADDING_X)
         .radius(radius::PILL)
         .fill(color(c::INPUT_BG))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .focus_border(color(c::INPUT_FOCUS_BORDER))
         .focus_ring(3.0, 0.0, ring())

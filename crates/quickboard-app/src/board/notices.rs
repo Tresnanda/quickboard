@@ -134,6 +134,7 @@ fn banner_shell(key: &str, label: &str, border: Rgba, fill: Rgba) -> El {
         .items_center()
         .radius(quickboard_theme::radius::FULL)
         .fill(color(fill))
+        .border_layout()
         .border(1.0, color(border))
         .clip_rounded(quickboard_theme::radius::FULL)
 }
@@ -294,6 +295,7 @@ fn tray_nudge(count: usize, fx: Fx) -> El {
         .items_center()
         .radius(b::NOTICE_RADIUS)
         .fill(color(Rgba::white(0.9)))
+        .border_layout()
         .border(1.0, color(Rgba::black(0.06)))
         .backdrop_blur(12.0)
         .child(
@@ -344,6 +346,7 @@ fn notice_shell(key: &str, label: &str) -> El {
         .items_center()
         .radius(b::NOTICE_RADIUS)
         .fill(color(Rgba::white(0.9)))
+        .border_layout()
         .border(1.0, color(Rgba::black(0.06)))
         .backdrop_blur(12.0)
 }

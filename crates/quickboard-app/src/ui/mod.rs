@@ -6,9 +6,10 @@
 //! | Module | What |
 //! |---|---|
 //! | [`Fx`] | the motion a view builds with: catalog sites → curves, press and hover feel, reduced motion |
-//! | [`button`] | [`button::Button`] (ink, outline, danger, soft danger, ghost) and [`button::icon_button`] |
+//! | [`button`] | [`button::Button`] (ink, outline, danger, soft danger, ghost) [`button::icon_button`] and [`button::glyph_button`] |
 //! | [`input`] | `.qb-input` text fields and areas, and [`input::field`] (label above a control) |
 //! | [`switch`] | the one 44 × 24 toggle |
+//! | [`star`] | the favourite star: gold and filled when pinned |
 //! | [`picker`] | tint swatches, icon cells and segmented controls |
 //! | [`modal`] | a scrim plus a centred card: focus trap, Escape and outside-click dismissal, enter/exit |
 //! | [`menu`] | a dropdown anchored to its trigger, with items |
@@ -24,6 +25,7 @@ pub mod input;
 pub mod menu;
 pub mod modal;
 pub mod picker;
+pub mod star;
 pub mod switch;
 pub mod toast;
 pub mod tooltip;

@@ -213,6 +213,7 @@ fn style_picker(
 /// A dashed "Choose image" button and, with an image set, a remove (✕) beside it.
 fn image_picker(
     prefix: &str,
+    noun: &str,
     has: bool,
     fx: Fx,
     choose: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -222,7 +223,11 @@ fn image_picker(
     let pick = row()
         .key(format!("{prefix}-choose-image"))
         .role("button")
-        .label(if has { "Replace image" } else { "Choose image" })
+        .label(if has {
+            format!("Replace {noun}")
+        } else {
+            format!("Choose {noun}")
+        })
         .focusable(true)
         .press_on_return()
         .grow(1.0)
@@ -232,13 +237,18 @@ fn image_picker(
         .items_center()
         .radius(t::button::PICKER_RADIUS)
         .fill(color(c::INPUT_BG))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .border_dash(4.0, 3.0)
         .child(icon(Icon::Image, ps, pstroke, c::MUTED))
         .child(
-            text(if has { "Replace image" } else { "Choose image" })
-                .font(font(tx::PICKER))
-                .color(color(c::MUTED)),
+            text(if has {
+                format!("Replace {noun}")
+            } else {
+                format!("Choose {noun}")
+            })
+            .font(font(tx::PICKER))
+            .color(color(c::MUTED)),
         )
         .on_press(choose);
     let mut r = row()
@@ -257,6 +267,7 @@ fn image_picker(
             t::button::PICKER_RADIUS,
         )
         .fill(color(c::ELEV))
+        .border_layout()
         .border(1.0, color(c::BORDER))
         .on_press(remove);
         r = r.child(fx.press(x, t::button::PRESS_SCALE));
@@ -471,6 +482,7 @@ pub fn folder_editor(s: &AppState, fe: &FolderEdit, fx: Fx, window: (f32, f32)) 
             "Cover image",
             image_picker(
                 "folder",
+                "image",
                 has_cover,
                 fx,
                 move |s, tx| s.pick_image(CropTarget::Folder(name.clone()), tx),
@@ -564,7 +576,7 @@ pub fn profile_editor(s: &AppState, p: &ProfileEdit, fx: Fx, window: (f32, f32))
         .clip_rounded(radius::INNER)
         .linear_gradient(
             180.0,
-            [(0.0, color(p.tint.tint().card)), (1.0, color(c::ELEV))],
+            [(0.0, color(c::ELEV)), (1.0, color(p.tint.tint().card))],
         )
         .child(avatar)
         .child(
@@ -662,6 +674,7 @@ pub fn profile_editor(s: &AppState, p: &ProfileEdit, fx: Fx, window: (f32, f32))
                 .child(
                     image_picker(
                         "profile",
+                        "photo",
                         p.photo.is_some(),
                         fx,
                         |s, tx| s.pick_image(CropTarget::Avatar, tx),
@@ -819,6 +832,7 @@ pub fn cropper(_s: &AppState, cp: &Cropper, fx: Fx, window: (f32, f32)) -> Vec<E
             .pin(Some(wx), Some(wy), None, None)
             .size(ww, wh)
             .radius(if cp.round { radius::FULL } else { 0.0 })
+            .border_layout()
             .border(1.0, color(cr::OUTLINE)),
     );
     st = st.on_drag(|s: &mut AppState, d: &mut rune::Drag, _tx: &mut Tx| {
