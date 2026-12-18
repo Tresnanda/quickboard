@@ -197,10 +197,13 @@ pub struct Notice {
 /// Where the card's entrance or exit stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Stage {
-    /// Hidden, or drawn in its closed pose for the window's reveal frame.
+    /// Hidden.
     #[default]
     Closed,
-    /// Shown; flip to open on the next poll (the reveal frame lands every animation).
+    /// Just shown: the closed pose. The first poll may run in the window's reveal frame, which
+    /// lands every animation, so the flip waits for the one after.
+    Due,
+    /// The reveal frame is past; open on the next poll.
     Armed,
     Open,
     /// Playing the exit; the window hides at `hide_at` (poll clock), or on the next poll.
@@ -576,7 +579,7 @@ impl AppState {
     /// show plays it, including after an instant hide (the TS skipped it then: Surprise 1).
     pub fn tray_will_show(&mut self) {
         self.tray_ui.paste_target = self.launch.platform.paste.remember_foreground();
-        self.tray_ui.stage = Stage::Armed;
+        self.tray_ui.stage = Stage::Due;
         self.tray_ui.generation += 1;
         self.tray_ui.dropping = false;
         self.tray_ui.menu = None;
@@ -606,6 +609,10 @@ impl AppState {
     pub fn tray_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
         match self.tray_ui.stage {
+            Stage::Due if self.tray_open => {
+                self.tray_ui.stage = Stage::Armed;
+                tx.wake_at(now);
+            }
             Stage::Armed if self.tray_open => {
                 self.tray_ui.stage = Stage::Open;
                 changed = true;

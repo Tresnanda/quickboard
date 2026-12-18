@@ -224,8 +224,10 @@ fn a_core_change_reaches_all_three_windows() {
     assert!(rt.find(&key).is_some(), "board shows the new item");
     assert!(has_list_item(&rt, "Fresh idea"));
     // The Tray lists it in its Board view, in its Environment.
-    rt.state.tray_show_view(quickboard_app::tray::View::Board);
-    rt.state.tray_set_board_env("Personal".into());
+    rt.update(|s, _| {
+        s.tray_show_view(View::Board);
+        s.tray_set_board_env("Personal".into());
+    });
     settle(&mut rt);
     for window in [SUMMON, TRAY] {
         rt.with_window(window, |w| {

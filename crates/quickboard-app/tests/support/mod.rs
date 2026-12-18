@@ -28,6 +28,28 @@ pub struct MemPasteboard {
     pub writes: Mutex<Vec<Capture>>,
 }
 
+impl MemPasteboard {
+    /// Another app copies `text`: the change count moves, Quickboard wrote nothing.
+    pub fn copy_from_other_app(&self, text: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.0 += 1;
+        s.1 = Some(Capture::Text(text.into()));
+    }
+
+    /// The last thing Quickboard wrote, as text.
+    pub fn last_text(&self) -> Option<String> {
+        self.writes
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                Capture::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+    }
+}
+
 impl Pasteboard for MemPasteboard {
     fn write_text(&self, text: &str) -> Result<ChangeCount, PasteboardError> {
         let mut s = self.state.lock().unwrap();

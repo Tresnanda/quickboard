@@ -68,7 +68,7 @@ pub fn tray_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 fn card(s: &AppState, k: Ctx) -> El {
     let (open, curve) = match s.tray_ui.stage {
         Stage::Open => (true, k.motion.part("TRY-07", 0).enter),
-        Stage::Armed => (false, Anim::INSTANT),
+        Stage::Due | Stage::Armed => (false, Anim::INSTANT),
         Stage::Closed | Stage::Closing { .. } => (false, k.motion.part("TRY-08", 0).exit),
     };
     let mut body = col()
