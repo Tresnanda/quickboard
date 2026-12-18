@@ -140,6 +140,17 @@ impl fmt::Display for RecoveryError {
 
 impl std::error::Error for RecoveryError {}
 
+/// Symbols in a recovery code (seven groups of four).
+pub const CODE_LEN: usize = CODE_SYMBOLS;
+
+/// Check a typed code without touching any data: [`RecoveryError::Typo`] unless it is
+/// [`CODE_LEN`] valid symbols whose check symbols match (case, spaces and dashes ignored, I/L
+/// read as 1, O as 0). Instant, unlike [`crate::Core::restore_from_recovery_key`]'s key
+/// derivation, so a UI can flag a typo as soon as the last symbol is typed.
+pub fn check_code(input: &str) -> Result<(), RecoveryError> {
+    parse_code(input).map(drop)
+}
+
 /// Whether a recovery key exists and whether the user said they saved it.
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

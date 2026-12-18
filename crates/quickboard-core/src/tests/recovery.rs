@@ -140,3 +140,26 @@ fn the_database_holds_no_code_or_key_in_the_clear() {
     let hits = super::find_plaintext(&env.data(), &[canonical.as_bytes(), code.as_bytes(), &key]);
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+#[test]
+fn a_typed_code_is_checked_instantly_without_the_data() {
+    let code = crate::recovery::generate_code();
+    let check = crate::recovery::check_code;
+    check(&code).unwrap();
+    check(&code.to_lowercase().replace('-', " ")).unwrap();
+    // One wrong symbol, one missing, or one too many is a typo.
+    let mut typo: Vec<char> = code.chars().collect();
+    typo[0] = if typo[0] == 'A' { 'B' } else { 'A' };
+    let typo: String = typo.into_iter().collect();
+    assert!(matches!(check(&typo), Err(RecoveryError::Typo)));
+    assert!(matches!(
+        check(&code[..code.len() - 1]),
+        Err(RecoveryError::Typo)
+    ));
+    assert!(matches!(
+        check(&format!("{}0", code.as_str())),
+        Err(RecoveryError::Typo)
+    ));
+    assert_eq!(crate::recovery::CODE_LEN, 28);
+    assert_eq!(code.replace('-', "").len(), crate::recovery::CODE_LEN);
+}
