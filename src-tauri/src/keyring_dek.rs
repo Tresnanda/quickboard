@@ -1,7 +1,8 @@
 //! The OS-keyring [`KeyProvider`]: persists the Data Encryption Key (DEK).
 //!
-//! The DEK (a 256-bit [`DataKey`]) is the symmetric key used to encrypt secrets
-//! at rest. We never write it to disk in plaintext; instead it lives in the
+//! The DEK (a 256-bit [`DataKey`], wiped from memory when dropped) is the
+//! symmetric key used to encrypt secrets at rest. We never write it to disk
+//! in plaintext; instead it lives in the
 //! OS-native credential store (the macOS login keychain via keyring's
 //! `apple-native` backend), base64-encoded because the keychain stores
 //! passwords as UTF-8 strings.
@@ -14,6 +15,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use keyring::Entry;
 use quickboard_core::crypto::DataKey;
 use quickboard_core::platform::{KeyError, KeyProvider};
+
+/// The keychain service Quickboard's DEK lives under. Unchanged since v0.1 so
+/// the entry carries over every update.
+pub const SERVICE: &str = "quickboard";
 
 /// Username component stored alongside the service in the keyring entry. The
 /// DEK is a singleton per service, so a fixed account name is sufficient.
@@ -50,8 +55,9 @@ impl KeyProvider for KeyringKeyProvider {
     }
 
     fn store(&self, key: &DataKey) -> Result<(), KeyError> {
+        let b64 = zeroize::Zeroizing::new(STANDARD.encode(key.as_bytes()));
         self.entry
-            .set_password(&STANDARD.encode(key))
+            .set_password(&b64)
             .map_err(|e| KeyError::Unavailable(e.to_string()))
     }
 }
@@ -70,15 +76,15 @@ impl KeyProvider for KeyringKeyProvider {
 fn resolve_dek(read: Result<String, keyring::Error>) -> Result<Option<DataKey>, KeyError> {
     match read {
         Ok(b64) => {
-            let bytes = STANDARD
-                .decode(b64)
-                .map_err(|e| KeyError::Malformed(e.to_string()))?;
-            if bytes.len() != 32 {
-                return Err(KeyError::Malformed("bad DEK length".into()));
-            }
-            let mut k = [0u8; 32];
-            k.copy_from_slice(&bytes);
-            Ok(Some(k))
+            let b64 = zeroize::Zeroizing::new(b64);
+            let bytes = zeroize::Zeroizing::new(
+                STANDARD
+                    .decode(b64.as_bytes())
+                    .map_err(|e| KeyError::Malformed(e.to_string()))?,
+            );
+            DataKey::from_slice(&bytes)
+                .map(Some)
+                .ok_or_else(|| KeyError::Malformed("bad DEK length".into()))
         }
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(KeyError::Unavailable(format!("keychain read failed: {e}"))),
@@ -118,9 +124,9 @@ mod tests {
         // the keychain persists by service/account.
         let keys = KeyringKeyProvider::from_entry(Entry::new("quickboard-test", ACCOUNT).unwrap());
         assert_eq!(keys.load().unwrap(), None); // no entry yet
-        keys.store(&[5u8; 32]).unwrap();
-        assert_eq!(keys.load().unwrap(), Some([5u8; 32]));
-        assert_eq!(keys.load().unwrap(), Some([5u8; 32]));
+        keys.store(&DataKey::from_bytes([5u8; 32])).unwrap();
+        assert_eq!(keys.load().unwrap(), Some(DataKey::from_bytes([5u8; 32])));
+        assert_eq!(keys.load().unwrap(), Some(DataKey::from_bytes([5u8; 32])));
         keys.entry.delete_credential().ok();
     }
 
@@ -162,10 +168,10 @@ mod tests {
     #[ignore] // requires interactive session — run manually; uses real OS keychain
     fn real_keychain_round_trip() {
         let service = "quickboard-real-keychain-test";
-        KeyringKeyProvider::new(service).unwrap().store(&[5u8; 32]).unwrap();
+        KeyringKeyProvider::new(service).unwrap().store(&DataKey::from_bytes([5u8; 32])).unwrap();
         let k1 = KeyringKeyProvider::new(service).unwrap().load().unwrap();
         let k2 = KeyringKeyProvider::new(service).unwrap().load().unwrap();
-        assert_eq!(k1, Some([5u8; 32]));
+        assert_eq!(k1, Some(DataKey::from_bytes([5u8; 32])));
         assert_eq!(k1, k2);
         delete_dek(service).unwrap();
     }

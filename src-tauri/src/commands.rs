@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use quickboard_core::{
     AppearanceEntry, AppearancePatch, BackupImport, BackupPreview, Category, Clip, CommitEntry,
-    Core, Environment, Flags, FlagsPatch, Item, LegacyImport, OwnerKind, Profile, ProfilePatch,
-    Settings, SettingsPatch, TrayEntry,
+    Core, Environment, Flags, FlagsPatch, Item, LegacyImport, OwnerKind, Paths, Profile,
+    ProfilePatch, QuarantineNotice, RecoveryStatus, Settings, SettingsPatch, TrayEntry,
 };
 use tauri::State;
 
@@ -89,9 +89,11 @@ pub fn set_environment(core: State<Arc<Core>>, id: String, environment: String) 
     core.set_environment(&id, &environment)
 }
 
+/// Edit an Item. Editing a Confidential item, or clearing its flag, asks for
+/// Touch ID first (inside core), so it runs on a blocking worker.
 #[tauri::command]
-pub fn update_item(
-    core: State<Arc<Core>>,
+pub async fn update_item(
+    core: State<'_, Arc<Core>>,
     id: String,
     label: String,
     category: String,
@@ -99,7 +101,10 @@ pub fn update_item(
     confidential: bool,
     value: Option<String>,
 ) -> Result<(), String> {
-    core.update_item(&id, &label, &category, &environment, confidential, value.as_deref())
+    gated(core.inner(), move |core, auth| {
+        core.update_item(&id, &label, &category, &environment, confidential, value.as_deref(), auth)
+    })
+    .await
 }
 
 /// Decrypt a text item's value. Confidential items require a Touch ID unlock
@@ -394,6 +399,100 @@ pub fn release_drag_files(core: State<Arc<Core>>, paths: Vec<String>) -> u32 {
     core.release_drag_files(&paths)
 }
 
+// --- Recovery key, quarantine notice, startup mode ------------------------------
+
+/// How the app started: normally, or without its key (recovery screen).
+pub enum Startup {
+    Ready,
+    /// `Core::open` failed with the recovery error: the keychain has no key
+    /// but the data folder has data. Only the recovery commands work.
+    Recovery { paths: Paths },
+}
+
+#[derive(serde::Serialize)]
+pub struct StartupInfo {
+    /// "ready" or "recovery".
+    mode: &'static str,
+}
+
+/// What the main window should render: the board, or the recovery screen.
+#[tauri::command]
+pub fn startup_state(startup: State<Startup>) -> StartupInfo {
+    StartupInfo {
+        mode: match startup.inner() {
+            Startup::Ready => "ready",
+            Startup::Recovery { .. } => "recovery",
+        },
+    }
+}
+
+/// The recovery screen rendered; the fallback dialog isn't needed.
+#[tauri::command]
+pub fn recovery_screen_shown() {
+    crate::RECOVERY_UI_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Restore the key from a recovery code (recovery mode only). Argon2id is
+/// slow, so it runs on a blocking worker. On success the app restarts.
+#[tauri::command]
+pub async fn restore_recovery_key(startup: State<'_, Startup>, code: String) -> Result<(), String> {
+    let Startup::Recovery { paths } = startup.inner() else {
+        return Err("Quickboard already has its key.".into());
+    };
+    let paths = paths.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let code = zeroize::Zeroizing::new(code);
+        let keys = crate::keyring_dek::KeyringKeyProvider::new(crate::keyring_dek::SERVICE).map_err(|e| e.to_string())?;
+        Core::restore_from_recovery_key(&paths, &keys, &code).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("recovery task failed: {e:?}"))?
+}
+
+#[tauri::command]
+pub fn recovery_status(core: State<Arc<Core>>) -> Result<RecoveryStatus, String> {
+    core.recovery_status()
+}
+
+/// Make (or replace) the recovery key behind Touch ID and return its code
+/// for the one-time display.
+#[tauri::command]
+pub async fn create_recovery_key(core: State<'_, Arc<Core>>) -> Result<String, String> {
+    gated(core.inner(), |core, auth| core.create_recovery_key(auth)).await
+}
+
+/// The user ticked "I've saved it".
+#[tauri::command]
+pub fn confirm_recovery_key(core: State<Arc<Core>>) -> Result<RecoveryStatus, String> {
+    core.confirm_recovery_key()
+}
+
+/// What the upgrade set aside, if the user hasn't been told yet.
+#[tauri::command]
+pub fn quarantine_notice(core: State<Arc<Core>>) -> Option<QuarantineNotice> {
+    core.quarantine_notice()
+}
+
+#[tauri::command]
+pub fn dismiss_quarantine_notice(core: State<Arc<Core>>) -> Result<(), String> {
+    core.dismiss_quarantine_notice()
+}
+
+/// Quit for real (the recovery screen's Quit). Everything else hides.
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    crate::WANTS_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+}
+
+/// Restart the app: after a recovery restore, and after an update installs.
+/// The plugin's relaunch alone is swallowed by the keep-alive exit handler.
+#[tauri::command]
+pub fn restart_app(app: tauri::AppHandle) {
+    crate::WANTS_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.request_restart();
+}
+
 // --- Backup -------------------------------------------------------------------
 
 #[tauri::command]
@@ -418,59 +517,86 @@ pub fn import_backup(core: State<Arc<Core>>, path: String) -> Result<BackupImpor
 #[cfg(target_os = "macos")]
 const MACOS_ANSI_V_KEYCODE: u16 = 0x09;
 
-fn paste_at_cursor(app: &tauri::AppHandle) -> Result<(), String> {
+/// Run `f` on the main thread and wait for its result. Call only from a
+/// worker thread (never from the main thread: it would wait on itself).
+fn on_main<T: Send + 'static>(app: &tauri::AppHandle, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
-        let result = (|| {
-            crate::summon::reactivate_prev();
-            // Two waits are folded together here, and BOTH matter:
-            //
-            // 1. App activation: if quickboard somehow became the active app, wait
-            //    (poll, hard-capped) until the remembered app is frontmost again —
-            //    a fixed sleep can't bound Spaces switches or heavy apps.
-            // 2. Key-window handoff: the summon panel is a NON-ACTIVATING NSPanel,
-            //    so the target app usually stays frontmost the entire time — the
-            //    poll succeeds instantly — but the panel still holds KEY (keyboard)
-            //    status until it finishes hiding. AppKit exposes no cheap signal for
-            //    that handoff, so a minimum settle delay is load-bearing: without it
-            //    the synthetic ⌘V fires while the panel still owns the keyboard and
-            //    the paste is lost. 140ms is the empirically reliable floor.
-            let start = std::time::Instant::now();
-            if let Some(target) = crate::summon::prev_pid() {
-                for _ in 0..20 {
-                    if crate::summon::frontmost_pid() == Some(target) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            }
-            const MIN_SETTLE: std::time::Duration = std::time::Duration::from_millis(140);
-            if let Some(rest) = MIN_SETTLE.checked_sub(start.elapsed()) {
-                std::thread::sleep(rest);
-            }
-
-            use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-            let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-            enigo.key(Key::Meta, Direction::Press).map_err(|e| e.to_string())?;
-            let paste_result = enigo.raw(MACOS_ANSI_V_KEYCODE, Direction::Click).map_err(|e| e.to_string());
-            let release_result = enigo.key(Key::Meta, Direction::Release).map_err(|e| e.to_string());
-            paste_result?;
-            release_result?;
-            Ok(())
-        })();
-        let _ = tx.send(result);
+        let _ = tx.send(f());
     })
     .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?
+    rx.recv().map_err(|e| e.to_string())
+}
+
+/// Bring the remembered app back and send ⌘V. The waiting happens on a
+/// blocking worker; only the AppKit calls (activate, read the frontmost app,
+/// synthesize the keystroke) hop to the main thread, one short call each, so
+/// the main thread never sleeps and the webviews stay responsive.
+async fn paste_at_cursor(app: &tauri::AppHandle) -> Result<(), String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || paste_blocking(&app))
+        .await
+        .map_err(|e| format!("paste task failed: {e:?}"))?
+}
+
+fn paste_blocking(app: &tauri::AppHandle) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    on_main(app, crate::summon::reactivate_prev)?;
+    // Two waits are folded together here, and BOTH matter:
+    //
+    // 1. App activation: if quickboard somehow became the active app, wait
+    //    (poll, hard-capped) until the remembered app is frontmost again —
+    //    a fixed sleep can't bound Spaces switches or heavy apps. Each check
+    //    runs on the main thread, whose run loop is free to deliver the
+    //    activation in between (it used to sleep there, which delayed it).
+    // 2. Key-window handoff: the summon panel is a NON-ACTIVATING NSPanel,
+    //    so the target app usually stays frontmost the entire time — the
+    //    poll succeeds instantly — but the panel still holds KEY (keyboard)
+    //    status until it finishes hiding. AppKit exposes no cheap signal for
+    //    that handoff, so a minimum settle delay is load-bearing: without it
+    //    the synthetic ⌘V fires while the panel still owns the keyboard and
+    //    the paste is lost. 140ms is the empirically reliable floor.
+    const POLL: Duration = Duration::from_millis(20);
+    const MAX_WAIT: Duration = Duration::from_millis(400);
+    const MIN_SETTLE: Duration = Duration::from_millis(140);
+    if let Some(target) = crate::summon::prev_pid() {
+        while start.elapsed() < MAX_WAIT {
+            if on_main(app, crate::summon::frontmost_pid)? == Some(target) {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+    if let Some(rest) = MIN_SETTLE.checked_sub(start.elapsed()) {
+        std::thread::sleep(rest);
+    }
+    on_main(app, send_cmd_v)?
+}
+
+/// Synthesize ⌘V. Main thread only (enigo reads the keyboard layout through
+/// Text Input Sources, which must be on the main thread).
+fn send_cmd_v() -> Result<(), String> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+    enigo.key(Key::Meta, Direction::Press).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let paste_result = enigo.raw(MACOS_ANSI_V_KEYCODE, Direction::Click).map_err(|e| e.to_string());
+    #[cfg(not(target_os = "macos"))]
+    let paste_result = enigo.key(Key::Unicode('v'), Direction::Click).map_err(|e| e.to_string());
+    let release_result = enigo.key(Key::Meta, Direction::Release).map_err(|e| e.to_string());
+    paste_result?;
+    release_result?;
+    Ok(())
 }
 
 /// Hide the panel and send ⌘V to the app it was summoned over.
-fn summon_paste(app: tauri::AppHandle) -> Result<(), String> {
+async fn summon_paste(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(win) = app.get_webview_window("summon") {
         let _ = win.hide();
     }
-    paste_at_cursor(&app)
+    paste_at_cursor(&app).await
 }
 
 /// Paste an Item at the cursor from the panel: its text, or an image file's
@@ -479,7 +605,7 @@ fn summon_paste(app: tauri::AppHandle) -> Result<(), String> {
 pub async fn summon_paste_item(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
     let pb = MacPasteboard::new(app.clone());
     gated(core.inner(), move |core, auth| core.copy_item(&id, auth, &pb)).await?;
-    summon_paste(app)
+    summon_paste(app).await
 }
 
 /// Paste a clip at the cursor from the panel.
@@ -487,7 +613,7 @@ pub async fn summon_paste_item(core: State<'_, Arc<Core>>, app: tauri::AppHandle
 pub async fn summon_paste_clip(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
     let pb = MacPasteboard::new(app.clone());
     off_main(core.inner(), move |core| core.copy_clip(&id, &pb)).await?;
-    summon_paste(app)
+    summon_paste(app).await
 }
 
 /// Dismiss the panel without pasting (Esc / blur).
@@ -726,7 +852,7 @@ pub fn hide_tray(app: tauri::AppHandle) -> Result<(), String> {
 pub async fn tray_paste_entry(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
     let pb = MacPasteboard::new(app.clone());
     gated(core.inner(), move |core, auth| core.copy_tray_entry(&id, auth, &pb)).await?;
-    paste_at_cursor(&app)
+    paste_at_cursor(&app).await
 }
 
 /// Paste a board Item's text at the cursor from the Tray (Touch ID first when
@@ -735,7 +861,7 @@ pub async fn tray_paste_entry(core: State<'_, Arc<Core>>, app: tauri::AppHandle,
 pub async fn tray_paste_item(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
     let pb = MacPasteboard::new(app.clone());
     gated(core.inner(), move |core, auth| core.copy_item(&id, auth, &pb)).await?;
-    paste_at_cursor(&app)
+    paste_at_cursor(&app).await
 }
 
 /// Paste a clip at the cursor from the Tray; an image hides the Tray first.
@@ -749,7 +875,7 @@ pub async fn tray_paste_clip(core: State<'_, Arc<Core>>, app: tauri::AppHandle, 
             let _ = win.hide();
         }
     }
-    paste_at_cursor(&app)
+    paste_at_cursor(&app).await
 }
 
 /// Whether quickboard has macOS Accessibility permission — required for the
