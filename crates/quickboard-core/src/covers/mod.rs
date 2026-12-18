@@ -14,6 +14,7 @@
 
 pub mod dither;
 mod math;
+pub mod oklab;
 pub mod silk;
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ pub use silk::SilkPalette;
 pub type Rgb = [f64; 3];
 
 /// Bump when any spec's pixels change; cached covers are redrawn.
-pub const RENDERER_VERSION: u32 = 1;
+pub const RENDERER_VERSION: u32 = 2;
 
 /// The largest side [`render`] draws; larger requests are clamped.
 pub const MAX_SIDE: u32 = 4096;

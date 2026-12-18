@@ -1,14 +1,22 @@
 //! Dither: a port of `dither-shot.ts` from the owner's studio-trace site
 //! (`trace-web3/src/scripts/dither-shot.ts`). Same constants, same operation
-//! order, JavaScript rounding semantics, so for the same hue and size it
-//! draws the same pixels as the browser.
+//! order, JavaScript rounding semantics for the 40-step ramp, the glow and
+//! the hash + Bayer dither.
 //!
-//! A palette from one hue (pale cool top, saturated band, deep dark, and a
-//! glow colour), a 40-step vertical ramp, a soft glow low on the left, and
+//! The palette departs from the script since the owner's 2026-12-19 review:
+//! its dark end went near-black, and olive or brown for the warm hues. The
+//! script's three stops are still the anchors, but the ramp now runs in
+//! OKLab: the dark end is a deeper, still saturated version of the tint,
+//! and the hue turns slightly along the ramp (warm hues towards red, greens
+//! towards teal, blues towards violet). See [`DitherPalette::from_hue`].
+//!
+//! A palette from one hue (pale top, saturated band, deep tint, and a glow
+//! colour), a 40-step vertical ramp, a soft glow low on the left, and
 //! per-pixel hash noise plus 4×4 Bayer order picking between neighbouring
 //! ramp shades, so the grain never goes rainbow.
 
 use super::math::{clamp_u8, js_round, pow, to_int32};
+use super::oklab::{self, Lab};
 use super::Rgb;
 
 /// Shades along the gradient (`STEPS`).
@@ -86,24 +94,109 @@ pub fn to_hue(rgb: Rgb) -> Hue {
     }
 }
 
-/// The four colours of a Dither cover, 0..255 per channel.
+/// The colours of a Dither cover: three OKLab stops for the ramp and the
+/// glow colour (sRGB, 0..255 per channel).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DitherPalette {
-    pub top: Rgb,
-    pub mid: Rgb,
-    pub bottom: Rgb,
+    pub top: Lab,
+    pub mid: Lab,
+    pub bottom: Lab,
     pub glow: Rgb,
 }
 
+/// Linear interpolation over `(input hue°, value)` knots covering 0..=360.
+fn knots(table: &[(f64, f64)], h: f64) -> f64 {
+    let h = ((h % 360.0) + 360.0) % 360.0;
+    for w in table.windows(2) {
+        let ((h0, v0), (h1, v1)) = (w[0], w[1]);
+        if h <= h1 {
+            return v0 + (v1 - v0) * (h - h0) / (h1 - h0);
+        }
+    }
+    table[table.len() - 1].1
+}
+
+/// The hue turn from the top of the ramp to the bottom, in OKLCH degrees,
+/// by input (HSL) hue: negative turns towards red, positive towards blue.
+/// Reds, oranges and yellows deepen towards crimson, rust and burnt
+/// orange; greens towards teal; blues and violets towards violet.
+const DRIFT: [(f64, f64); 13] = [
+    (0.0, -16.0),
+    (30.0, -20.0),
+    (45.0, -30.0),
+    (62.0, -30.0),
+    (72.0, 0.0),
+    (80.0, 20.0),
+    (150.0, 22.0),
+    (210.0, 20.0),
+    (250.0, 14.0),
+    (300.0, 12.0),
+    (330.0, 0.0),
+    (345.0, -16.0),
+    (360.0, -16.0),
+];
+
+/// Turns the script's band hue for oranges and yellows (OKLCH degrees):
+/// its HSL hue step pushes them towards yellow-green.
+const WARM_TURN: [(f64, f64); 7] = [
+    (0.0, 0.0),
+    (15.0, -6.0),
+    (25.0, -12.0),
+    (48.0, -14.0),
+    (62.0, -10.0),
+    (78.0, 0.0),
+    (360.0, 0.0),
+];
+
+/// How much lighter (OKLab L) the bottom stop is than the script's; most
+/// for the warm hues, whose deep end read as mud.
+const LIFT: [(f64, f64); 6] = [
+    (0.0, 0.05),
+    (15.0, 0.10),
+    (25.0, 0.12),
+    (62.0, 0.12),
+    (80.0, 0.05),
+    (360.0, 0.05),
+];
+
+/// The bottom stop keeps at least this share of the band's chroma.
+pub const BOTTOM_CHROMA: f64 = 0.85;
+
+/// The share of [`DRIFT`] above the band (the rest is below it).
+const DRIFT_ABOVE: f64 = 0.25;
+
+/// Chroma of a grey source (saturation 0: Stone, Graphite) relative to the
+/// script's, which colours greys as strongly as a pale tint; rises to 1 at
+/// saturation [`NEUTRAL_UNTIL`].
+pub const NEUTRAL_CHROMA: f64 = 0.65;
+/// See [`NEUTRAL_CHROMA`].
+pub const NEUTRAL_UNTIL: f64 = 0.1;
+
 impl DitherPalette {
-    /// The script's `palette()`: a pale cool top, a saturated band low in the
-    /// frame, a deep dark of the same hue, and a pale glow.
+    /// The palette for one hue. The script's `palette()` stops (a pale
+    /// top, a saturated band, a deep dark) are taken to OKLab, then: the
+    /// band of oranges and yellows turns away from yellow-green
+    /// ([`WARM_TURN`]); the bottom is lifted ([`LIFT`]) and keeps most of
+    /// the band's chroma ([`BOTTOM_CHROMA`]); and the hue turns by
+    /// [`DRIFT`] from top to bottom. The glow is the script's.
     pub fn from_hue(Hue { h, s: sat }: Hue) -> Self {
         let vivid = (0.35 + sat * 1.4).min(1.0); // greys still get some colour
+        let top = oklab::from_srgb(hsl(h - 28.0, 0.22 + vivid * 0.12, 0.83));
+        let mid = oklab::from_srgb(hsl(h + 6.0, 0.38 + vivid * 0.26, 0.55));
+        let bottom = oklab::from_srgb(hsl(h + 14.0, 0.5 + vivid * 0.2, 0.19));
+        let axis = oklab::lch_from(mid, mid[0], 1.0, knots(&WARM_TURN, h));
+        let drift = knots(&DRIFT, h);
+        let neutral = NEUTRAL_CHROMA + (1.0 - NEUTRAL_CHROMA) * (sat / NEUTRAL_UNTIL).min(1.0);
+        let band = oklab::chroma(mid) * neutral;
         DitherPalette {
-            top: hsl(h - 28.0, 0.22 + vivid * 0.12, 0.83),
-            mid: hsl(h + 6.0, 0.38 + vivid * 0.26, 0.55),
-            bottom: hsl(h + 14.0, 0.5 + vivid * 0.2, 0.19),
+            top: oklab::lch_from(axis, top[0], oklab::chroma(top), -drift * DRIFT_ABOVE),
+            mid: oklab::lch_from(axis, mid[0], band, 0.0),
+            bottom: oklab::lch_from(
+                axis,
+                bottom[0] + knots(&LIFT, h),
+                (oklab::chroma(bottom) * neutral).max(band * BOTTOM_CHROMA),
+                drift * (1.0 - DRIFT_ABOVE),
+            ),
             glow: hsl(h - 10.0, 0.5, 0.86),
         }
     }
@@ -135,32 +228,37 @@ pub fn dominant_rgb(rgba: &[u8]) -> Rgb {
     avg.map(|v| (lum + (v - lum) * 1.6).clamp(0.0, 255.0))
 }
 
-/// The 40-shade ramp, top to bottom.
+/// The 40-shade ramp, top to bottom: the script's curves, mixed in OKLab.
 pub fn ramp(pal: &DitherPalette) -> [Rgb; STEPS] {
     std::array::from_fn(|i| {
         let u = i as f64 / (STEPS - 1) as f64;
-        if u < MID {
-            mix(pal.top, pal.mid, pow(u / MID, TOP_CURVE))
+        oklab::to_srgb(if u < MID {
+            oklab::mix(pal.top, pal.mid, pow(u / MID, TOP_CURVE))
         } else {
-            mix(
+            oklab::mix(
                 pal.mid,
                 pal.bottom,
                 pow((u - MID) / (1.0 - MID), BOTTOM_CURVE),
             )
-        }
+        })
     })
 }
 
 /// Draw a `w`×`h` Dither cover as RGBA8. `offset` shifts the noise field
-/// (0, 0 is the script's exact output); multiples of 4 keep the Bayer phase.
+/// (0, 0 is the script's placement); multiples of 4 keep the Bayer phase.
 pub fn render(pal: &DitherPalette, w: u32, h: u32, offset: (i32, i32)) -> Vec<u8> {
-    let ramp = ramp(pal);
+    render_ramp(&ramp(pal), pal.glow, w, h, offset)
+}
+
+/// [`render`] from a ready ramp and glow colour: the script's drawing
+/// loop, exactly.
+pub fn render_ramp(ramp: &[Rgb; STEPS], glow: Rgb, w: u32, h: u32, offset: (i32, i32)) -> Vec<u8> {
     // Every (shade, glow step) colour up front, already as stored bytes.
     let mut lut = vec![[0u8; 3]; STEPS * (GLOW_STEPS + 1)];
     for (i, shade) in ramp.iter().enumerate() {
         for k in 0..=GLOW_STEPS {
             let c = if k > 0 {
-                mix(*shade, pal.glow, k as f64 / GLOW_STEPS as f64)
+                mix(*shade, glow, k as f64 / GLOW_STEPS as f64)
             } else {
                 *shade
             };
