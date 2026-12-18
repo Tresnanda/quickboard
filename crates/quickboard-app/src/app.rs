@@ -1,0 +1,126 @@
+//! The app: one Rune `App` whose primary window is the board, with the Summon and Tray panels
+//! as shared windows over the same [`AppState`], the global shortcuts, and the menu-bar icon.
+
+use std::sync::Arc;
+
+use rune::{App, AppSpec, SharedWindowSpec, Tx, Waker, WindowOptions};
+
+use crate::launch::Launch;
+use crate::state::{AppState, Panels, SUMMON, TRAY};
+use crate::views::{board_view, summon_focus, summon_key, summon_view, tray_key, tray_view};
+
+/// The board's size and minimum, from `reference/m0/motion-catalog.md` ("Windows: sizes and
+/// positions").
+pub const BOARD_SIZE: (f32, f32) = (800.0, 600.0);
+pub const BOARD_MIN: (f32, f32) = (640.0, 480.0);
+pub const SUMMON_SIZE: (f32, f32) = (700.0, 540.0);
+pub const TRAY_SIZE: (f32, f32) = (404.0, 600.0);
+
+/// `NSFloatingWindowLevel`: both panels float like the Tauri app's (`alwaysOnTop`).
+const FLOATING_LEVEL: isize = 3;
+
+/// Build the app for `launch`. `App::run` it, or drive it with `App::headless_runtime`.
+pub fn build(launch: Launch) -> App<AppState> {
+    let launch = Arc::new(launch);
+    let identity = launch.identity;
+    let spec = AppSpec::<AppState> {
+        min_size: Some(BOARD_MIN),
+        setup: Some(setup),
+        ..AppSpec::without_init(identity.name, BOARD_SIZE, board_view)
+    };
+    let mut app = App::new(spec)
+        // Closing the board hides it; the menu-bar icon and the panels keep the app running.
+        .keep_running()
+        .app_id(identity.bundle_id)
+        .global_shortcut_named(
+            identity.summon_hotkey,
+            "summon",
+            "Show or hide Summon",
+            on_summon_hotkey,
+        )
+        .global_shortcut_named(
+            identity.tray_hotkey,
+            "tray",
+            "Show or hide the Tray",
+            on_tray_hotkey,
+        );
+    // A panel closed by the OS (⌘W, the window manager) only hides (`keep_running`).
+    let summon = app.shared_window(
+        SharedWindowSpec::new(SUMMON, "Summon", SUMMON_SIZE, summon_view)
+            .options(summon_options())
+            .keep_running()
+            .on_key(summon_key)
+            .on_focus(summon_focus)
+            .on_close(|s: &mut AppState, _| s.summon_open = false),
+    );
+    let tray = app.shared_window(
+        SharedWindowSpec::new(TRAY, "Tray", TRAY_SIZE, tray_view)
+            .options(tray_options())
+            .keep_running()
+            .on_key(tray_key)
+            .on_close(|s: &mut AppState, _| s.tray_open = false),
+    );
+    let handle = app.handle();
+    let panels = Panels { summon, tray };
+    let state_launch = Arc::clone(&launch);
+    let mut app = app.init(move || AppState::new(handle, panels, state_launch));
+    if launch.menu_bar {
+        let handle = app.handle();
+        app = app.on_ready(
+            move |_| match crate::menu_bar::create(handle.clone(), identity.name) {
+                Ok(tray) => handle.update(move |s, _| {
+                    s.menu_bar = Some(tray);
+                    s.read_launch_at_login();
+                }),
+                Err(e) => eprintln!("quickboard: menu-bar icon: {e}"),
+            },
+        );
+    }
+    app
+}
+
+/// The Summon hotkey's handler (⌥Space; ⌃⌥Space in dogfood).
+pub fn on_summon_hotkey(s: &mut AppState, tx: &mut Tx) {
+    s.toggle_summon(tx);
+}
+
+/// The Tray hotkey's handler (⌥⇧Space; ⌃⌥⇧Space in dogfood).
+pub fn on_tray_hotkey(s: &mut AppState, tx: &mut Tx) {
+    s.toggle_tray(tx);
+}
+
+/// Runs once before the first frame, in every mode (desktop and headless): start opening core.
+fn setup(s: &mut AppState, _waker: Waker) {
+    if !s.core_started {
+        s.core_started = true;
+        crate::core_link::start(s.handle.clone(), Arc::clone(&s.launch));
+    }
+}
+
+/// The Summon panel: Rune's launcher preset (hidden, borderless, transparent; on macOS a
+/// non-activating `NSPanel` that moves to the active Space, full-screen Spaces included), at the
+/// floating level with no shadow (SUM-01). Kept out of the Linux taskbar.
+pub fn summon_options() -> WindowOptions {
+    WindowOptions::launcher_panel()
+        .always_on_top(true)
+        .macos(|m| m.shadow(false).level(FLOATING_LEVEL))
+        .linux(|l| l.skip_taskbar(true))
+}
+
+/// The Tray panel: hidden, borderless, transparent, floating; a non-activating panel on macOS
+/// (TRY-01). It doesn't hide on blur, unlike Summon.
+pub fn tray_options() -> WindowOptions {
+    WindowOptions::default()
+        .visible(false)
+        .borderless(true)
+        .transparent(true)
+        .resizable(false)
+        .always_on_top(true)
+        .min_size((0.0, 0.0))
+        .macos(|m| {
+            m.nonactivating_panel(true)
+                .shadow(false)
+                .level(FLOATING_LEVEL)
+        })
+        .linux(|l| l.skip_taskbar(true))
+}

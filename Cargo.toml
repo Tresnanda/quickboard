@@ -3,4 +3,4 @@
 # from here; the shared `target/` dir lives at the repo root.
 [workspace]
 resolver = "2"
-members = ["crates/quickboard-core", "src-tauri"]
+members = ["crates/quickboard-core", "crates/quickboard-app", "src-tauri"]
