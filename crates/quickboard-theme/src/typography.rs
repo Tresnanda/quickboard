@@ -33,6 +33,11 @@ impl Weight {
     }
 }
 
+/// The monospace stack (Tailwind preflight's `font-mono`), which `<kbd>`, `<code>` and
+/// `<pre>` take: the Summon panel's key caps are SF Mono on a Mac, not Plus Jakarta Sans.
+pub const MONO: &str =
+    "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace";
+
 /// Inherited line height, as a multiple of the size (preflight `1.5`).
 pub const LINE_HEIGHT: f32 = 1.5;
 /// `leading-relaxed`.

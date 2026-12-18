@@ -3,17 +3,21 @@
 
 use std::sync::Arc;
 
-use rune::{App, AppSpec, SharedWindowSpec, Tx, Waker, WindowOptions};
+use rune::{App, AppSpec, KeyEvent, SharedWindowSpec, Tx, Waker, WindowOptions};
 
 use crate::launch::Launch;
 use crate::state::{AppState, Panels, SUMMON, TRAY};
-use crate::views::{board_view, summon_focus, summon_key, summon_view, tray_key, tray_view};
+use crate::summon::view::summon_view;
+use crate::views::{board_view, summon_focus, tray_key, tray_view};
 
 /// The board's size and minimum, from `reference/m0/motion-catalog.md` ("Windows: sizes and
 /// positions").
 pub const BOARD_SIZE: (f32, f32) = (800.0, 600.0);
 pub const BOARD_MIN: (f32, f32) = (640.0, 480.0);
-pub const SUMMON_SIZE: (f32, f32) = (700.0, 540.0);
+pub const SUMMON_SIZE: (f32, f32) = (
+    quickboard_theme::window::SUMMON.width,
+    quickboard_theme::window::SUMMON.height,
+);
 pub const TRAY_SIZE: (f32, f32) = (404.0, 600.0);
 
 /// `NSFloatingWindowLevel`: both panels float like the Tauri app's (`alwaysOnTop`).
@@ -26,6 +30,14 @@ pub fn build(launch: Launch) -> App<AppState> {
     let spec = AppSpec::<AppState> {
         min_size: Some(BOARD_MIN),
         setup: Some(setup),
+        poll: Some(poll),
+        // Plus Jakarta Sans at its five weights, bundled (the theme crate's copy); the system
+        // monospace for key caps, as WebKit gave `<kbd>`.
+        fonts: quickboard_theme::font::FONTS,
+        families: (
+            quickboard_theme::font::FAMILY,
+            quickboard_theme::typography::MONO,
+        ),
         ..AppSpec::without_init(identity.name, BOARD_SIZE, board_view)
     };
     let mut app = App::new(spec)
@@ -89,8 +101,21 @@ pub fn on_tray_hotkey(s: &mut AppState, tx: &mut Tx) {
     s.toggle_tray(tx);
 }
 
-/// Runs once before the first frame, in every mode (desktop and headless): start opening core.
-fn setup(s: &mut AppState, _waker: Waker) {
+/// Summon's keys when no control has focus (the search field normally has it, and the panel's
+/// key preview runs first).
+fn summon_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    s.summon_key(ev, tx)
+}
+
+/// Every frame: expire Summon's footer message.
+fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    s.summon_poll(now, tx)
+}
+
+/// Runs once before the first frame, in every mode (desktop and headless): start the thumbnail
+/// decoder and start opening core.
+fn setup(s: &mut AppState, waker: Waker) {
+    s.thumbs.start(waker);
     if !s.core_started {
         s.core_started = true;
         crate::core_link::start(s.handle.clone(), Arc::clone(&s.launch));

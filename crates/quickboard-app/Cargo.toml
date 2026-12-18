@@ -1,7 +1,7 @@
 [package]
 name = "quickboard-app"
 version = "0.1.0"
-description = "Quickboard's native app shell on Rune (M2): three windows over one quickboard-core."
+description = "Quickboard's native app on Rune: three windows over one quickboard-core (M2 shell, M3 Summon)."
 edition = "2021"
 publish = false
 
@@ -20,6 +20,7 @@ path = "src/lib.rs"
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d" }
 quickboard-core = { path = "../quickboard-core" }
+quickboard-theme = { path = "../quickboard-theme" }
 
 # The DEK is stored base64 in the credential store, the same text the Tauri app's keyring entry
 # holds, so the dogfood import copies it byte for byte.

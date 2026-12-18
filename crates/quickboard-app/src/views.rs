@@ -1,5 +1,6 @@
-//! Placeholder views for the three windows (M2): a title and the Items from core, keyed and
-//! accessible, plus startup and recovery states. M3–M6 replace them with the real screens.
+//! Placeholder views for the board and the Tray (M2): a title and the Items from core, keyed and
+//! accessible, plus startup and recovery states. M4–M6 replace them with the real screens; the
+//! Summon panel is [`crate::summon::view`] (M3).
 //!
 //! Keys are stable and the same in every window, so tests and agents find rows by Item id:
 //! `item-<id>` (Items), `entry-<id>` (Tray Shelf), `clip-<id>` (Clipboard lane).
@@ -68,15 +69,10 @@ fn item_row(item: &Item, t: &Theme) -> El {
         .child(text(place).font(type_::LABEL).color(t.text_secondary))
 }
 
-fn item_list(items: &[Item], t: &Theme, pick: bool) -> El {
+fn item_list(items: &[Item], t: &Theme) -> El {
     let mut list = col().key("items").role("list").label("Items").gap(4.0);
     for item in items {
-        let mut r = item_row(item, t);
-        if pick {
-            let id = item.id.clone();
-            r = r.on_press(move |s: &mut AppState| s.pick(id.clone()));
-        }
-        list = list.child(r);
+        list = list.child(item_row(item, t));
     }
     list
 }
@@ -180,25 +176,11 @@ pub fn board_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root = root
         .child(note("summary", summary, &t))
         .child(note("panels", panels, &t))
-        .child(scroll(item_list(&s.board.items, &t, false)));
+        .child(scroll(item_list(&s.board.items, &t)));
     if let Some(st) = status(s, &t) {
         root = root.child(st);
     }
     root
-}
-
-/// The Summon panel. Picking an Item (click, or Return on the selected row) copies it and
-/// pastes it into the app Summon opened over.
-pub fn summon_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let t = theme(cx);
-    let mut root = window("summon", &t).child(title("Summon", &t));
-    if let Some(boot) = boot_state(s, &t) {
-        return root.child(boot);
-    }
-    if let Some(st) = status(s, &t) {
-        root = root.child(st);
-    }
-    root.child(scroll(item_list(&s.board.items, &t, true)))
 }
 
 /// The Tray panel: the Shelf, the Clipboard lane and the board's Items.
@@ -260,24 +242,8 @@ pub fn tray_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(section("Clipboard"))
         .child(clips)
         .child(section("Board"))
-        .child(item_list(&s.board.items, &t, false));
+        .child(item_list(&s.board.items, &t));
     root.child(scroll(body))
-}
-
-/// Summon's keys: Escape hides it; Return picks the first Item (M3 adds search and selection).
-pub fn summon_key(s: &mut AppState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    match ev.key {
-        Key::Escape => s.hide_summon(),
-        Key::Enter => {
-            let Some(first) = s.board.items.first() else {
-                return false;
-            };
-            let id = first.id.clone();
-            s.pick(id);
-        }
-        _ => return false,
-    }
-    true
 }
 
 /// The Tray's keys: Escape hides it.

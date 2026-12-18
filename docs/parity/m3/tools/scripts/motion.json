@@ -1,0 +1,3 @@
+[{"t":1.0,"shortcut":"ctrl+alt+space"},{"t":1.05,"focus_key":"summon-query","wait_s":15,"ring":false},
+ {"t":2.0,"type":"key","name":"ArrowDown"},{"t":2.5,"type":"key","name":"ArrowDown"},{"t":3.0,"type":"key","name":"ArrowUp"},
+ {"t":4.0,"key":"scope-env-Work"},{"t":5.0,"key":"scope-cat-Engineering"},{"t":6.0,"key":"scope-back"}]

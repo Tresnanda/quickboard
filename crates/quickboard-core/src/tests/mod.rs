@@ -18,6 +18,7 @@ mod quarantine;
 mod recency;
 mod recovery;
 mod retention;
+mod search;
 mod settings;
 mod tamper;
 mod taxonomy;

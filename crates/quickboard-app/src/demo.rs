@@ -1,114 +1,178 @@
-//! Demo data like the M0 reference screens (`reference/m0/screens`): Personal and Work
-//! Environments with Categories; text, link and code Items; one Confidential Item; pinned Items;
-//! a few clips and Tray entries. Used by `--demo` (debug builds), headless tests and snapshots.
+//! Demo data like the M0 reference screens (`reference/m0/screens`, `screens.md`): Work and
+//! Personal Environments, eight Categories, sixteen Items (notes, three images, a PDF, one
+//! Confidential), two pinned, four clips and three Tray entries. The Summon references
+//! (`sum-*`) show this content; the three images are crops of their thumbnails. Used by `--demo`
+//! (debug builds), headless tests and snapshots.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use quickboard_core::appearance::{AppearancePatch, OwnerKind};
 use quickboard_core::platform::{Capture, ChangeCount, Pasteboard, PasteboardError};
 use quickboard_core::{Core, SettingsPatch};
 
-/// `(label, Category, Environment, confidential, pinned, content type, value)`.
-type DemoItem = (
-    &'static str,
-    &'static str,
-    &'static str,
-    bool,
-    bool,
-    &'static str,
-    &'static str,
-);
+/// What a demo Item holds.
+#[derive(Clone, Copy, Debug)]
+pub enum Body {
+    /// A text value, with its content type.
+    Text(&'static str, &'static str),
+    /// A file: its name and bytes.
+    File(&'static str, &'static [u8]),
+}
 
-/// The demo Items, in the order they are added.
-pub const ITEMS: [DemoItem; 9] = [
-    (
-        "Home address",
-        "Details",
+/// One demo Item.
+#[derive(Clone, Copy, Debug)]
+pub struct DemoItem {
+    pub label: &'static str,
+    pub category: &'static str,
+    pub environment: &'static str,
+    pub confidential: bool,
+    pub pinned: bool,
+    pub body: Body,
+}
+
+const fn note(
+    label: &'static str,
+    category: &'static str,
+    environment: &'static str,
+    value: &'static str,
+) -> DemoItem {
+    DemoItem {
+        label,
+        category,
+        environment,
+        confidential: false,
+        pinned: false,
+        body: Body::Text("note", value),
+    }
+}
+
+const fn file(
+    label: &'static str,
+    category: &'static str,
+    environment: &'static str,
+    name: &'static str,
+    bytes: &'static [u8],
+) -> DemoItem {
+    DemoItem {
+        label,
+        category,
+        environment,
+        confidential: false,
+        pinned: false,
+        body: Body::File(name, bytes),
+    }
+}
+
+const fn pinned(item: DemoItem) -> DemoItem {
+    DemoItem {
+        pinned: true,
+        ..item
+    }
+}
+
+const fn confidential(item: DemoItem) -> DemoItem {
+    DemoItem {
+        confidential: true,
+        ..item
+    }
+}
+
+/// A one-page PDF standing in for the itinerary.
+const ITINERARY_PDF: &[u8] = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+
+/// The demo Items, oldest first: the Summon panel's Recent list shows them newest first
+/// (Lisbon itinerary, Q3 signups chart, Moodboard · sunset, Forest trail, Passport number…),
+/// and a query lists them in this order.
+pub const ITEMS: [DemoItem; 16] = [
+    note("Gate code", "Snippets", "Personal", "4417#"),
+    note("Bike lock combo", "Snippets", "Personal", "0-2-9-6"),
+    note(
+        "Lemon pasta",
+        "Recipes",
         "Personal",
-        false,
-        true,
-        "note",
-        "12 Rose Lane, Bristol BS1 4DJ",
-    ),
-    (
-        "Passport number",
-        "Details",
-        "Personal",
-        true,
-        false,
-        "note",
-        "X1234567",
-    ),
-    (
-        "Reading list",
-        "Links",
-        "Personal",
-        false,
-        false,
-        "link",
-        "https://example.com/reading-list",
-    ),
-    (
-        "Recipe: lemon pasta",
-        "Notes",
-        "Personal",
-        false,
-        false,
-        "note",
         "Zest two lemons into warm butter.",
     ),
-    (
+    pinned(note(
         "Standup notes",
-        "Meetings",
+        "Rituals",
         "Work",
-        false,
-        true,
-        "note",
-        "Yesterday: shipped M1c. Today: M2 shell.",
+        "Yesterday: shipped M2. Today: Summon.",
+    )),
+    note("Brand palette", "Design", "Work", "#7a68c0 #f7f7f6 #0b0b0c"),
+    pinned(note(
+        "Wi-Fi · Cabin",
+        "Travel",
+        "Personal",
+        "pinecone-lake-42",
+    )),
+    note(
+        "Flight check-in",
+        "Travel",
+        "Personal",
+        "https://example.com/check-in/QB2719",
     ),
-    (
-        "Team wiki",
-        "Links",
-        "Work",
-        false,
-        false,
-        "link",
-        "https://wiki.example.com/team",
-    ),
-    (
+    note(
         "Deploy command",
-        "Snippets",
+        "Engineering",
         "Work",
-        false,
-        false,
-        "code",
         "./scripts/release.sh --publish",
     ),
-    (
-        "SQL: active users",
-        "Snippets",
+    note(
+        "SQL: weekly actives",
+        "Engineering",
         "Work",
-        false,
-        false,
-        "code",
-        "SELECT count(*) FROM users WHERE active;",
+        "SELECT count(*) FROM events WHERE week = 51;",
     ),
-    (
-        "Out-of-office reply",
-        "Templates",
+    note(
+        "Client kickoff agenda",
+        "Clients",
         "Work",
-        false,
-        false,
-        "note",
-        "Thanks for your note. I'm away until Monday.",
+        "Goals, timeline, owners, next steps.",
+    ),
+    note(
+        "Sprint board",
+        "Rituals",
+        "Work",
+        "https://example.com/board/sprint-51",
+    ),
+    confidential(note("Passport number", "Documents", "Personal", "X1234567")),
+    file(
+        "Forest trail",
+        "Travel",
+        "Personal",
+        "forest-trail.png",
+        include_bytes!("../assets/demo/forest-trail.png"),
+    ),
+    file(
+        "Moodboard · sunset",
+        "Design",
+        "Work",
+        "moodboard-sunset.png",
+        include_bytes!("../assets/demo/moodboard-sunset.png"),
+    ),
+    file(
+        "Q3 signups chart",
+        "Clients",
+        "Work",
+        "q3-signups-chart.png",
+        include_bytes!("../assets/demo/q3-signups-chart.png"),
+    ),
+    file(
+        "Lisbon itinerary",
+        "Travel",
+        "Personal",
+        "lisbon-itinerary.pdf",
+        ITINERARY_PDF,
     ),
 ];
 
-/// Copies made in other apps while Clipboard history was on.
-pub const CLIPS: [&str; 3] = [
-    "https://rune.example.dev/docs/windows",
-    "Meeting moved to 3pm",
-    "cargo test -p quickboard-app",
+/// Copies made in other apps while Clipboard history was on, oldest first, with the app.
+pub const CLIPS: [(&str, &str); 4] = [
+    ("ssh deploy@staging.example.com", "Terminal"),
+    ("#7a68c0", "Figma"),
+    ("npm run test -- --watch", "Terminal"),
+    ("Remember: invoices go out on the 1st.", "Notes"),
 ];
 
 /// Text staged on the Tray's Shelf.
@@ -117,33 +181,61 @@ pub const TRAY_TEXT: [(&str, &str); 2] = [
     ("Invoice link", "https://billing.example.com/inv/2026-12"),
 ];
 
+/// The Item also staged on the Shelf.
+pub const TRAY_ITEM: &str = "Client kickoff agenda";
+
 /// Fill an empty core with the demo data.
 pub fn seed(core: &Core) -> Result<(), String> {
     let existing = core.list_environments()?;
-    for env in ["Personal", "Work"] {
+    for env in ["Work", "Personal"] {
         if !existing.iter().any(|e| e.name.eq_ignore_ascii_case(env)) {
             core.create_environment(env)?;
         }
     }
-    for (label, category, environment, confidential, pinned, content_type, value) in ITEMS {
-        let id = core.add_text_item(label, category, environment, confidential, value)?;
-        if pinned {
+    let files = tempfile::tempdir().map_err(|e| format!("demo files: {e}"))?;
+    for item in ITEMS {
+        let id = match item.body {
+            Body::Text(content_type, value) => {
+                let id = core.add_text_item(
+                    item.label,
+                    item.category,
+                    item.environment,
+                    item.confidential,
+                    value,
+                )?;
+                let patch = AppearancePatch {
+                    content_type: Some(Some(content_type.to_owned())),
+                    ..AppearancePatch::default()
+                };
+                core.set_appearance(OwnerKind::Item, &id, &patch)?;
+                id
+            }
+            Body::File(name, bytes) => {
+                let path = files.path().join(name);
+                std::fs::write(&path, bytes).map_err(|e| format!("demo file {name}: {e}"))?;
+                core.add_file_item(
+                    item.label,
+                    item.category,
+                    item.environment,
+                    item.confidential,
+                    &path.to_string_lossy(),
+                )?
+            }
+        };
+        if item.pinned {
             core.set_pinned(&id, true)?;
         }
-        let patch = AppearancePatch {
-            content_type: Some(Some(content_type.to_owned())),
-            ..AppearancePatch::default()
-        };
-        core.set_appearance(OwnerKind::Item, &id, &patch)?;
+        // Distinct creation times keep "most recent" in this order (timestamps are ms).
+        std::thread::sleep(Duration::from_millis(2));
     }
     seed_clips(core)?;
     let item_id = core
         .list_items()?
         .into_iter()
-        .find(|i| i.label == "Team wiki")
+        .find(|i| i.label == TRAY_ITEM)
         .map(|i| i.id)
         .ok_or("demo Item missing")?;
-    core.tray_add_item(&item_id, "Team wiki")?;
+    core.tray_add_item(&item_id, TRAY_ITEM)?;
     for (label, value) in TRAY_TEXT {
         let is_url = quickboard_core::clipboard::is_url(value);
         core.tray_add_text(label, value, is_url, None, false)?;
@@ -161,9 +253,9 @@ fn seed_clips(core: &Core) -> Result<(), String> {
     let pb = ScriptedPasteboard::default();
     // The first poll only notes what was already there.
     core.poll_clipboard(&pb, None)?;
-    for text in CLIPS {
+    for (text, app) in CLIPS {
         pb.copy(text);
-        core.poll_clipboard(&pb, Some("Safari"))?;
+        core.poll_clipboard(&pb, Some(app))?;
     }
     core.update_settings(SettingsPatch {
         clipboard_history: Some(false),
