@@ -139,5 +139,7 @@ mod tests {
         assert_eq!(INK_TILE[0].color.a, 0.18);
         assert!(THUMB.iter().filter(|l| l.inset).count() == 2);
         assert_eq!(text::COPIES_LABEL.tracking, 0.07);
+        // Key caps are `<kbd>`: preflight's monospace stack, system mono first.
+        assert!(crate::typography::MONO.starts_with("ui-monospace, SFMono-Regular"));
     }
 }
