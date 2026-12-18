@@ -207,9 +207,9 @@ fn the_v025_fixture_migrates_fully() {
     assert_eq!(n, 10);
     assert_eq!(user_version(&snap.join("quickboard.db")), 0);
 
-    // The live database is v4, in WAL mode, with no plaintext labels.
+    // The live database is v5, in WAL mode, with no plaintext labels.
     drop(core);
-    assert_eq!(user_version(&env.data().join("quickboard.db")), 4);
+    assert_eq!(user_version(&env.data().join("quickboard.db")), 5);
     let mode: String = env
         .db()
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -259,7 +259,7 @@ fn a_failed_migration_leaves_the_original_untouched() {
     else {
         panic!("expected a migration error, got {err}");
     };
-    assert_eq!((*from, *to), (0, 4));
+    assert_eq!((*from, *to), (0, 5));
     assert!(backup.as_ref().unwrap().exists(), "the snapshot is kept");
     assert!(err.to_string().contains("left as it was"));
     assert_eq!(
@@ -380,7 +380,7 @@ fn a_fresh_folder_needs_no_snapshot() {
     let env = Env::new();
     env.open();
     assert!(backups(&env).is_empty());
-    assert_eq!(user_version(&env.data().join("quickboard.db")), 4);
+    assert_eq!(user_version(&env.data().join("quickboard.db")), 5);
 }
 
 // ---------------------------------------------------------------------------
@@ -483,7 +483,7 @@ fn a_crash_before_the_v3_commit_leaves_v2_and_its_files_readable() {
         let err = env.try_open().err().expect("simulated crash");
         failpoint::disarm();
         assert!(
-            matches!(err, OpenError::Migration { from: 0, to: 4, .. }),
+            matches!(err, OpenError::Migration { from: 0, to: 5, .. }),
             "{err}"
         );
         assert_eq!(user_version(&env.data().join("quickboard.db")), 2);

@@ -6,7 +6,7 @@
 //! [`platform`] (ADR 0004); this crate never depends on a UI framework or an OS
 //! API, and builds and tests on any platform.
 //!
-//! On-disk format v4 and its migrations are described in `migrate.rs`,
+//! On-disk format v5 and its migrations are described in `migrate.rs`,
 //! `crypto.rs` and `blobs.rs` (ADR 0005). Storage is private: apps reach it
 //! only through [`Core`], which tells subscribers what changed
 //! ([`Core::subscribe`], [`Change`]).
@@ -16,6 +16,7 @@ pub mod backup;
 mod blobs;
 pub mod clipboard;
 pub mod clips;
+mod cover_cache;
 pub mod covers;
 pub mod crypto;
 pub mod events;
@@ -46,7 +47,7 @@ mod fakes;
 #[cfg(test)]
 mod tests;
 
-pub use appearance::{Appearance, AppearanceEntry, AppearancePatch, OwnerKind};
+pub use appearance::{Appearance, AppearanceEntry, AppearancePatch, CoverHue, OwnerKind};
 pub use backup::{BackupImport, BackupPreview};
 pub use blobs::BlobReader;
 pub use clips::{Clip, ClipKind, ClipLimits};

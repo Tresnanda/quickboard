@@ -450,7 +450,7 @@ impl Store {
     }
 
     /// Names of every blob a live record references (Items, covers, clips,
-    /// Tray files, legacy files awaiting import).
+    /// Tray files, legacy files awaiting import, cached generated covers).
     pub(crate) fn live_blob_names(&self) -> Result<HashSet<String>, String> {
         let mut names = HashSet::new();
         for q in [
@@ -460,6 +460,7 @@ impl Store {
             "SELECT thumb_blob FROM clips WHERE thumb_blob IS NOT NULL",
             "SELECT blob_name FROM tray_entries WHERE blob_name IS NOT NULL",
             "SELECT blob_name FROM legacy_files",
+            "SELECT blob_name FROM cover_cache",
         ] {
             let mut stmt = self.conn.prepare(q).map_err(sql)?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(sql)?;

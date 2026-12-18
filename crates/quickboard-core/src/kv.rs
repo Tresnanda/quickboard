@@ -105,6 +105,9 @@ pub struct Profile {
     pub photo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// The generated avatar's style; `None` is Silk. A photo wins over it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_style: Option<crate::covers::CoverStyle>,
 }
 
 impl Default for Profile {
@@ -114,6 +117,7 @@ impl Default for Profile {
             tint: "violet".into(),
             photo: None,
             status: None,
+            cover_style: None,
         }
     }
 }
@@ -127,6 +131,8 @@ pub struct ProfilePatch {
     pub photo: Option<Option<String>>,
     #[serde(default, deserialize_with = "crate::serde_util::double_option")]
     pub status: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::serde_util::double_option")]
+    pub cover_style: Option<Option<crate::covers::CoverStyle>>,
 }
 
 impl ProfilePatch {
@@ -134,7 +140,7 @@ impl ProfilePatch {
         macro_rules! set {
             ($($f:ident),*) => { $(if let Some(v) = self.$f { p.$f = v; })* };
         }
-        set!(name, tint, photo, status);
+        set!(name, tint, photo, status, cover_style);
     }
 }
 

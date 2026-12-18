@@ -11,6 +11,9 @@
 //!   clips, Tray and settings as encrypted tables; see [`to_v3`].
 //! - `4`: v3 plus the recovery key columns in `meta` and the `snapshots`
 //!   record ([`SCHEMA_V4`]).
+//! - `5`: v4 plus the `cover_cache` table of generated covers
+//!   ([`SCHEMA_V5`]); every Category's appearance names its cover style
+//!   (Silk); see [`to_v5`].
 //!
 //! Before any pending migration runs on a folder that holds data, the whole
 //! folder is copied into a sibling `<folder>.backup-v<from>-<ms>` folder.
@@ -52,7 +55,7 @@ use crate::Paths;
 pub(crate) const DB_FILE: &str = "quickboard.db";
 pub(crate) const BLOB_DIR: &str = "blobs";
 /// The schema this build reads and writes.
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 /// How long the snapshot of a successful migration is kept (14 days).
 pub(crate) const SNAPSHOT_KEEP_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// Where v0.2.5–v2 staged Tray files lived (plaintext), under the data dir.
@@ -203,6 +206,22 @@ CREATE TABLE snapshots(
   from_version INTEGER NOT NULL,
   to_version INTEGER NOT NULL,
   migrated_at INTEGER NOT NULL
+);
+";
+
+/// What format v5 adds to v4: the cache of generated covers (see
+/// [`crate::cover_cache`]). `params` is the sealed render key; the PNG is a
+/// blob. Plaintext: owner kind and id, pixel size, a timestamp.
+pub(crate) const SCHEMA_V5: &str = "
+CREATE TABLE cover_cache(
+  owner_kind TEXT NOT NULL CHECK (owner_kind IN ('item', 'category', 'environment', 'avatar')),
+  owner_id TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  params BLOB NOT NULL,
+  blob_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (owner_kind, owner_id, width, height)
 );
 ";
 
@@ -604,16 +623,28 @@ type MigrationFn = fn(&mut Connection, &Paths, &DataKey, &mut Quarantine) -> Res
 /// Numbered migrations: `(from, to, run)`. Each commits `user_version = to`
 /// with its schema change, and seals its quarantine manifest before that
 /// commit.
-const MIGRATIONS: &[(i64, i64, MigrationFn)] = &[(0, 2, to_v2), (2, 3, to_v3), (3, 4, to_v4)];
+const MIGRATIONS: &[(i64, i64, MigrationFn)] =
+    &[(0, 2, to_v2), (2, 3, to_v3), (3, 4, to_v4), (4, 5, to_v5)];
 
 fn run_migrations(
     conn: &mut Connection,
     paths: &Paths,
     key: &DataKey,
-    mut version: i64,
+    version: i64,
     now: i64,
 ) -> Result<(), String> {
-    while version < SCHEMA_VERSION {
+    run_migrations_to(conn, paths, key, version, SCHEMA_VERSION, now)
+}
+
+fn run_migrations_to(
+    conn: &mut Connection,
+    paths: &Paths,
+    key: &DataKey,
+    mut version: i64,
+    target: i64,
+    now: i64,
+) -> Result<(), String> {
+    while version < target {
         let (_, to, run) = MIGRATIONS
             .iter()
             .find(|(from, _, _)| *from == version)
@@ -634,12 +665,46 @@ fn run_migrations(
     Ok(())
 }
 
+/// Bring the database in `paths` to schema `target` only (below
+/// [`SCHEMA_VERSION`]), as an older build would leave it: for tests of a
+/// later migration. No snapshot, no key check.
+#[cfg(test)]
+pub(crate) fn migrate_to(paths: &Paths, key: &DataKey, target: i64) -> Result<(), String> {
+    let mut conn = Connection::open(paths.data_dir.join(DB_FILE)).map_err(sql)?;
+    let from = user_version(&conn)?;
+    run_migrations_to(&mut conn, paths, key, from, target, now_ms())?;
+    finish_v3(paths);
+    Ok(())
+}
+
 /// Migration 3 → 4: the recovery key columns and the snapshot record. Pure
 /// schema; one transaction.
 fn to_v4(conn: &mut Connection, _: &Paths, _: &DataKey, _: &mut Quarantine) -> Result<(), String> {
     let tx = conn.transaction().map_err(sql)?;
     tx.execute_batch(SCHEMA_V4).map_err(sql)?;
     tx.execute_batch("PRAGMA user_version = 4;").map_err(sql)?;
+    tx.commit().map_err(sql)
+}
+
+/// Migration 4 → 5: the `cover_cache` table, and every existing Category
+/// keeps its tint and becomes Silk (its style written into its sealed
+/// appearance). One transaction; no file work. A Category whose appearance
+/// row doesn't open keeps that row as it was (and draws as Silk, the
+/// default): it was already unreadable, so there is nothing to quarantine
+/// that would help.
+fn to_v5(
+    conn: &mut Connection,
+    paths: &Paths,
+    key: &DataKey,
+    _: &mut Quarantine,
+) -> Result<(), String> {
+    let (key_id, _) = read_meta(conn)?;
+    let s = Sealer::new(key.duplicate(), key_id, paths.data_dir.join(BLOB_DIR));
+    let tx = conn.transaction().map_err(sql)?;
+    tx.execute_batch(SCHEMA_V5).map_err(sql)?;
+    crate::appearance::default_categories_to_silk(&s, &tx)?;
+    tx.execute_batch("PRAGMA user_version = 5;").map_err(sql)?;
+    failpoint::hit(failpoint::MIGRATE5_BEFORE_COMMIT).map_err(|e| e.to_string())?;
     tx.commit().map_err(sql)
 }
 

@@ -171,8 +171,8 @@ impl Core {
     ///    data is [`OpenError::Recovery`].
     /// 3. Check the DEK against the data ([`OpenError::WrongKey`]), snapshot
     ///    and migrate to the current format, finish interrupted file swaps.
-    /// 4. Purge removed clips and Tray entries, sweep orphan blobs and
-    ///    leftover drag-out temp files.
+    /// 4. Purge removed clips and Tray entries and cached covers of owners
+    ///    that are gone, sweep orphan blobs and leftover drag-out temp files.
     /// 5. Delete the snapshot of a successful migration once it is 14 days
     ///    old; finish quarantine folders a crash left.
     pub fn open(paths: Paths, keys: &dyn KeyProvider) -> Result<Core, OpenError> {
@@ -214,6 +214,9 @@ impl Core {
             history_on: AtomicBool::new(history),
         };
         core.purge_removed(i64::MAX).map_err(OpenError::Store)?;
+        core.store()
+            .purge_cover_orphans()
+            .map_err(OpenError::Store)?;
         core.sweep_orphan_blobs().map_err(OpenError::Store)?;
         staging::sweep_flat_dir(&core.drag_dir(), &Default::default(), TEMP_SWEEP_GRACE);
         Ok(core)

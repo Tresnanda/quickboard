@@ -5,6 +5,7 @@
 mod appearance;
 mod backup;
 mod clips;
+mod covers;
 mod edit_gate;
 mod events;
 mod files;

@@ -16,6 +16,8 @@ pub(crate) const MIGRATE_AFTER_COMMIT: &str = "migrate.after_commit";
 pub(crate) const MIGRATE3_AFTER_FILES: &str = "migrate3.after_files";
 pub(crate) const MIGRATE3_BEFORE_COMMIT: &str = "migrate3.before_commit";
 pub(crate) const MIGRATE3_AFTER_COMMIT: &str = "migrate3.after_commit";
+/// Inside migration 4→5, before it commits.
+pub(crate) const MIGRATE5_BEFORE_COMMIT: &str = "migrate5.before_commit";
 /// Inside a taxonomy transaction, after its first change.
 pub(crate) const TAXONOMY_MID: &str = "taxonomy.mid";
 /// Inside a Tray commit, after the first Item is inserted.
