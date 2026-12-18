@@ -16,6 +16,7 @@ pub mod color;
 pub mod density;
 pub mod effects;
 pub mod font;
+pub mod icons;
 pub mod motion;
 pub mod radius;
 pub mod shadow;
@@ -26,4 +27,5 @@ pub mod window;
 
 pub use color::Rgba;
 pub use density::Density;
+pub use icons::Icon;
 pub use tint::{Tint, TintName};
