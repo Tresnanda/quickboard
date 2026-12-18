@@ -149,7 +149,7 @@ fn delete_removes_the_blob_and_the_rows_ciphertext() {
     let db = env.db();
     let mut stmt = db
         .prepare(
-            "SELECT deleted_at, label, body, file_meta, blob_name, mime, size, category, environment \
+            "SELECT deleted_at, label, body, file_meta, blob_name, mime, size, category_id, environment_id \
              FROM items",
         )
         .unwrap();

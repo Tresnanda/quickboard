@@ -28,6 +28,10 @@ uuid = { version = "=1.10.0", features = ["v4"] }
 # Wipes the DEK from memory when the store that holds it is dropped.
 zeroize = "=1.9.0"
 
+# Clip thumbnails: decode a captured PNG row by row and encode a small one.
+# Already in the workspace lockfile (via Tauri); pure Rust.
+png = "=0.17.16"
+
 [dev-dependencies]
 # Per-test temp folders that are removed on drop.
 tempfile = "=3.27.0"

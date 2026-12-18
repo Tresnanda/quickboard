@@ -2,12 +2,20 @@
 //! the platform traits and a per-test temp folder. Assertions look only at
 //! what a caller or the disk can observe.
 
+mod appearance;
+mod backup;
 mod clips;
+mod events;
 mod files;
+mod import;
 mod items;
 mod keys;
 mod migration;
+mod plaintext;
+mod settings;
 mod tamper;
+mod taxonomy;
+mod tray;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -128,4 +136,68 @@ pub(super) fn pattern(seed: u32, len: usize) -> Vec<u8> {
 
 pub(super) fn now_ms() -> i64 {
     crate::fsutil::now_ms()
+}
+
+/// Every needle found in any file under `dir`, with the file it was in.
+pub(super) fn find_plaintext(dir: &Path, needles: &[&[u8]]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (rel, bytes) in tree(dir) {
+        for n in needles {
+            if !n.is_empty() && bytes.windows(n.len()).any(|w| w == *n) {
+                hits.push(format!("{} in {rel}", String::from_utf8_lossy(n)));
+            }
+        }
+    }
+    hits
+}
+
+/// A small PNG whose pixels spell out `seed`, so its bytes are unique.
+pub(super) fn png(seed: u8, w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u8> = (0..w * h)
+        .flat_map(|i| [seed, (i % 251) as u8, seed.wrapping_mul(7), 255])
+        .collect();
+    crate::thumb::encode_rgba(w, h, &px).unwrap()
+}
+
+/// The names of `core`'s Environments, in order.
+pub(super) fn env_names(core: &Core) -> Vec<String> {
+    core.list_environments()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect()
+}
+
+/// `(environment name, category name)` of every Category, in order.
+pub(super) fn cat_names(core: &Core) -> Vec<(String, String)> {
+    let envs = core.list_environments().unwrap();
+    core.list_categories()
+        .unwrap()
+        .into_iter()
+        .map(|c| {
+            let e = envs.iter().find(|e| e.id == c.environment_id).unwrap();
+            (e.name.clone(), c.name)
+        })
+        .collect()
+}
+
+/// The id of the Category named `cat` in the Environment named `env`.
+pub(super) fn cat_id(core: &Core, env: &str, cat: &str) -> String {
+    let envs = core.list_environments().unwrap();
+    let e = envs.iter().find(|e| e.name == env).unwrap();
+    core.list_categories()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.environment_id == e.id && c.name == cat)
+        .unwrap()
+        .id
+}
+
+pub(super) fn env_id(core: &Core, env: &str) -> String {
+    core.list_environments()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.name == env)
+        .unwrap()
+        .id
 }

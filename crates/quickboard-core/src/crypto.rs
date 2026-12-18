@@ -16,7 +16,11 @@
 //! was written for: flipping the `confidential` column, or swapping a body or
 //! blob between rows, fails authentication. Ciphertexts that belong to no Item
 //! (the key check, the Clipboard history file) use an empty item id and their
-//! own field name. Chunked blobs use the same binding; see [`crate::blobs`].
+//! own field name. Records that are not Items (Environments, Categories,
+//! appearance, clips, Tray entries, settings) bind to an owner string of the
+//! form `<table>:<id>` with [`Binding::record`], so a ciphertext can't be moved
+//! between tables or rows either. Chunked blobs use the same binding; see
+//! [`crate::blobs`].
 //!
 //! v1 (`nonce || ciphertext+tag`, no header, no AAD) is still decrypted by
 //! [`v1_decrypt`], only so the migration can read v0.2.5 data.
@@ -104,6 +108,17 @@ impl<'a> Binding<'a> {
         }
     }
 
+    /// A field of a non-Item record. `owner` is `<table>:<row id>` (for
+    /// example `clip:3f2a…`), so ids from different tables never collide.
+    pub fn record(owner: &'a str, field: &'a str) -> Self {
+        Binding {
+            item_id: owner,
+            field,
+            confidential: false,
+            kind: AadKind::None,
+        }
+    }
+
     /// Append the binding to an AAD under construction.
     pub(crate) fn write_to(&self, aad: &mut Vec<u8>) {
         aad.extend_from_slice(&(self.item_id.len() as u32).to_be_bytes());
@@ -123,6 +138,14 @@ pub mod field {
     pub const FILE: &str = "file";
     pub const KEY_CHECK: &str = "key_check";
     pub const CLIPS: &str = "clips";
+    /// An Environment's or Category's name, a Tray lane's name.
+    pub const NAME: &str = "name";
+    /// A record's encrypted JSON payload (appearance, clip, Tray entry, setting).
+    pub const DATA: &str = "data";
+    /// A record's encrypted image or file bytes (clip image, Tray file, cover).
+    pub const BLOB: &str = "blob";
+    /// A clip's thumbnail bytes.
+    pub const THUMB: &str = "thumb";
 }
 
 pub(crate) fn cipher(key: &DataKey) -> Aes256Gcm {

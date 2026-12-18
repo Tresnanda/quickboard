@@ -1,37 +1,36 @@
-//! The Item store over the format-v2 schema (see [`crate::migrate`]).
+//! The Item store over the schema in [`crate::migrate`].
 //!
 //! Plaintext columns are ids, timestamps (milliseconds), flags, sizes and
 //! kinds; the label, the text body and the file metadata are v2 ciphertexts
-//! bound to their row. Category and Environment names stay plaintext until
-//! M1c moves them into their own encrypted tables.
+//! bound to their row. Items reference their Environment and Category by id
+//! (see [`crate::taxonomy`]); callers place Items by name and the store
+//! resolves (or creates) the rows in the same transaction.
 //!
 //! A deleted Item is a tombstone: `deleted_at` is set and every ciphertext and
-//! name is cleared. Its blob is removed by the caller after the commit.
+//! reference is cleared. Its blob is removed by the caller after the commit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use zeroize::Zeroizing;
 
 use crate::blobs::{self, BlobReader};
-use crate::crypto::{field, open, seal, AadKind, Binding, DataKey, KeyId};
+use crate::crypto::{field, AadKind, Binding};
 use crate::fsutil::now_ms;
 use crate::model::{FileInfo, Item, Kind};
+use crate::seal::Sealer;
 
 pub(crate) struct Store {
-    conn: Connection,
-    key: Zeroizing<DataKey>,
-    key_id: KeyId,
-    blob_dir: PathBuf,
+    pub(crate) conn: Connection,
+    pub(crate) s: Sealer,
 }
 
-fn sql(e: rusqlite::Error) -> String {
+pub(crate) fn sql(e: rusqlite::Error) -> String {
     e.to_string()
 }
 
-fn kind_of(s: &str) -> Kind {
+pub(crate) fn kind_of(s: &str) -> Kind {
     if s == "File" {
         Kind::File
     } else {
@@ -63,48 +62,42 @@ pub(crate) struct FileMeta {
 }
 
 /// One row as needed to re-encrypt it.
-struct Row {
-    kind: Kind,
-    confidential: bool,
-    body: Option<Vec<u8>>,
-    file_meta: Option<Vec<u8>>,
-    blob_name: Option<String>,
+pub(crate) struct Row {
+    pub kind: Kind,
+    pub confidential: bool,
+    pub body: Option<Vec<u8>>,
+    pub file_meta: Option<Vec<u8>>,
+    pub blob_name: Option<String>,
+    pub category_id: Option<String>,
+}
+
+/// A new file Item's encrypted columns, prepared before its transaction.
+pub(crate) struct NewFile {
+    pub id: String,
+    pub label: Vec<u8>,
+    pub file_meta: Vec<u8>,
+    pub blob_name: String,
+    pub mime: String,
+    pub size: u64,
 }
 
 impl Store {
-    pub(crate) fn new(conn: Connection, key: DataKey, key_id: KeyId, blob_dir: PathBuf) -> Self {
-        Store {
-            conn,
-            key: Zeroizing::new(key),
-            key_id,
-            blob_dir,
-        }
-    }
-
-    pub(crate) fn key(&self) -> &DataKey {
-        &self.key
-    }
-
-    pub(crate) fn key_id(&self) -> KeyId {
-        self.key_id
+    pub(crate) fn new(conn: Connection, s: Sealer) -> Self {
+        Store { conn, s }
     }
 
     pub(crate) fn blob_dir(&self) -> &Path {
-        &self.blob_dir
+        self.s.blob_dir()
     }
 
-    fn seal(&self, b: &Binding, pt: &[u8]) -> Result<Vec<u8>, String> {
-        seal(&self.key, self.key_id, b, pt)
+    fn open_item(&self, b: &Binding, ct: &[u8]) -> Result<Vec<u8>, String> {
+        self.s.open(b, ct).map_err(|e| format!("item {e}"))
     }
 
-    fn open(&self, b: &Binding, ct: &[u8]) -> Result<Vec<u8>, String> {
-        open(&self.key, self.key_id, b, ct).map_err(|e| format!("item {}: {e}", b.item_id))
-    }
-
-    fn row(&self, id: &str) -> Result<Row, String> {
+    pub(crate) fn row(&self, id: &str) -> Result<Row, String> {
         self.conn
             .query_row(
-                "SELECT kind, confidential, body, file_meta, blob_name FROM items \
+                "SELECT kind, confidential, body, file_meta, blob_name, category_id FROM items \
                  WHERE id=?1 AND deleted_at IS NULL",
                 [id],
                 |r| {
@@ -114,6 +107,7 @@ impl Store {
                         body: r.get(2)?,
                         file_meta: r.get(3)?,
                         blob_name: r.get(4)?,
+                        category_id: r.get(5)?,
                     })
                 },
             )
@@ -122,7 +116,7 @@ impl Store {
             .ok_or_else(|| format!("item {id} not found"))
     }
 
-    fn decrypt_field(
+    pub(crate) fn decrypt_field(
         &self,
         id: &str,
         row: &Row,
@@ -132,7 +126,7 @@ impl Store {
         let ct = ct
             .as_deref()
             .ok_or_else(|| format!("item {id}: no {name}"))?;
-        self.open(
+        self.open_item(
             &Binding::item(id, name, row.confidential, aad_kind(&row.kind)),
             ct,
         )
@@ -146,29 +140,123 @@ impl Store {
         confidential: bool,
         value: &str,
     ) -> Result<String, String> {
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let id = self.insert_text(&tx, label, category, environment, confidential, value)?;
+        tx.commit().map_err(sql)?;
+        Ok(id)
+    }
+
+    /// Insert a text Item inside the caller's transaction.
+    pub(crate) fn insert_text(
+        &self,
+        conn: &Connection,
+        label: &str,
+        category: &str,
+        environment: &str,
+        confidential: bool,
+        value: &str,
+    ) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let b = |f| Binding::item(&id, f, confidential, AadKind::Text);
-        let label_ct = self.seal(&b(field::LABEL), label.as_bytes())?;
-        let body_ct = self.seal(&b(field::BODY), value.as_bytes())?;
+        let label_ct = self.s.seal(&b(field::LABEL), label.as_bytes())?;
+        let body_ct = self.s.seal(&b(field::BODY), value.as_bytes())?;
+        let (env_id, cat_id) = self.place(conn, environment, category)?;
         let now = now_ms();
-        self.conn
-            .execute(
-                "INSERT INTO items (id, kind, confidential, pinned, label, category, environment, body, \
-                 size, created_at, updated_at, last_used_at, use_count) \
-                 VALUES (?1, 'Text', ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, 0)",
-                params![
-                    id,
-                    confidential as i64,
-                    label_ct,
-                    category,
-                    environment,
-                    body_ct,
-                    value.len() as i64,
-                    now
-                ],
-            )
-            .map_err(sql)?;
+        conn.execute(
+            "INSERT INTO items (id, kind, confidential, pinned, label, category_id, environment_id, \
+             body, size, created_at, updated_at, last_used_at, use_count) \
+             VALUES (?1, 'Text', ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, 0)",
+            params![
+                id,
+                confidential as i64,
+                label_ct,
+                cat_id,
+                env_id,
+                body_ct,
+                value.len() as i64,
+                now
+            ],
+        )
+        .map_err(sql)?;
         Ok(id)
+    }
+
+    /// Write a file Item's blob and seal its columns, before any transaction.
+    /// The caller inserts it with [`Store::insert_file`] or deletes the blob.
+    pub(crate) fn prepare_file(
+        &self,
+        label: &str,
+        confidential: bool,
+        filename: &str,
+        mime: &str,
+        src: &mut dyn Read,
+    ) -> Result<NewFile, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let b = |f| Binding::item(&id, f, confidential, AadKind::File);
+        let (blob_name, size) = self.s.write_blob(&b(field::FILE), src)?;
+        let sealed = (|| {
+            let meta = serde_json::to_vec(&FileMeta {
+                filename: filename.to_string(),
+                mime: mime.to_string(),
+            })
+            .map_err(|e| e.to_string())?;
+            Ok::<_, String>((
+                self.s.seal(&b(field::LABEL), label.as_bytes())?,
+                self.s.seal(&b(field::FILE_META), &meta)?,
+            ))
+        })();
+        match sealed {
+            Ok((label, file_meta)) => Ok(NewFile {
+                id,
+                label,
+                file_meta,
+                blob_name,
+                mime: mime.to_string(),
+                size,
+            }),
+            Err(e) => {
+                let _ = blobs::delete(self.blob_dir(), &blob_name);
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn insert_file(
+        &self,
+        conn: &Connection,
+        f: &NewFile,
+        category: &str,
+        environment: &str,
+        confidential: bool,
+    ) -> Result<(), String> {
+        let (env_id, cat_id) = self.place(conn, environment, category)?;
+        let (mime_col, ct_col) = if confidential {
+            (None, None)
+        } else {
+            (Some(f.mime.as_str()), Some(file_content_type(&f.mime)))
+        };
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO items (id, kind, confidential, pinned, label, category_id, environment_id, \
+             file_meta, blob_name, content_type, mime, size, created_at, updated_at, \
+             last_used_at, use_count) \
+             VALUES (?1, 'File', ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?11, 0)",
+            params![
+                f.id,
+                confidential as i64,
+                f.label,
+                cat_id,
+                env_id,
+                f.file_meta,
+                f.blob_name,
+                ct_col,
+                mime_col,
+                f.size as i64,
+                now
+            ],
+        )
+        .map_err(sql)?;
+        Ok(())
     }
 
     /// Store `src` as a file Item. The blob is written first under a fresh
@@ -185,58 +273,17 @@ impl Store {
         mime: &str,
         src: &mut dyn Read,
     ) -> Result<String, String> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let b = |f| Binding::item(&id, f, confidential, AadKind::File);
-        let blob_name = blobs::new_name();
-        let size = blobs::write(
-            &self.blob_dir,
-            &blob_name,
-            &self.key,
-            self.key_id,
-            &b(field::FILE),
-            src,
-        )?;
+        let f = self.prepare_file(label, confidential, filename, mime, src)?;
         let res = (|| {
-            let meta = serde_json::to_vec(&FileMeta {
-                filename: filename.to_string(),
-                mime: mime.to_string(),
-            })
-            .map_err(|e| e.to_string())?;
-            let label_ct = self.seal(&b(field::LABEL), label.as_bytes())?;
-            let meta_ct = self.seal(&b(field::FILE_META), &meta)?;
-            let (mime_col, ct_col) = if confidential {
-                (None, None)
-            } else {
-                (Some(mime), Some(file_content_type(mime)))
-            };
-            let now = now_ms();
-            self.conn
-                .execute(
-                    "INSERT INTO items (id, kind, confidential, pinned, label, category, environment, \
-                     file_meta, blob_name, content_type, mime, size, created_at, updated_at, \
-                     last_used_at, use_count) \
-                     VALUES (?1, 'File', ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?11, 0)",
-                    params![
-                        id,
-                        confidential as i64,
-                        label_ct,
-                        category,
-                        environment,
-                        meta_ct,
-                        blob_name,
-                        ct_col,
-                        mime_col,
-                        size as i64,
-                        now
-                    ],
-                )
-                .map_err(sql)
+            let tx = self.conn.unchecked_transaction().map_err(sql)?;
+            self.insert_file(&tx, &f, category, environment, confidential)?;
+            tx.commit().map_err(sql)
         })();
         if let Err(e) = res {
-            let _ = blobs::delete(&self.blob_dir, &blob_name);
+            let _ = blobs::delete(self.blob_dir(), &f.blob_name);
             return Err(e);
         }
-        Ok(id)
+        Ok(f.id)
     }
 
     /// A file Item's metadata.
@@ -274,11 +321,8 @@ impl Store {
             .blob_name
             .as_deref()
             .ok_or_else(|| format!("item {id} has no file"))?;
-        let reader = BlobReader::open(
-            &self.blob_dir,
+        let reader = self.s.open_blob(
             name,
-            &self.key,
-            self.key_id,
             &Binding::item(id, field::FILE, row.confidential, AadKind::File),
         )?;
         Ok((info, reader))
@@ -310,12 +354,22 @@ impl Store {
     }
 
     pub(crate) fn list(&self) -> Result<Vec<Item>, String> {
+        let envs: HashMap<String, String> = self
+            .environments(&self.conn)?
+            .into_iter()
+            .map(|e| (e.id, e.name))
+            .collect();
+        let cats: HashMap<String, String> = self
+            .categories(&self.conn)?
+            .into_iter()
+            .map(|c| (c.id, c.name))
+            .collect();
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, kind, confidential, pinned, label, category, environment, mime, \
+                "SELECT id, kind, confidential, pinned, label, category_id, environment_id, mime, \
                  created_at, updated_at, last_used_at, use_count \
-                 FROM items WHERE deleted_at IS NULL",
+                 FROM items WHERE deleted_at IS NULL ORDER BY rowid",
             )
             .map_err(sql)?;
         let rows = stmt
@@ -328,8 +382,10 @@ impl Store {
                         confidential: r.get::<_, i64>(2)? != 0,
                         pinned: r.get::<_, i64>(3)? != 0,
                         label: String::new(),
-                        category: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                        environment: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                        category: String::new(),
+                        category_id: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                        environment: String::new(),
+                        environment_id: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
                         mime: r.get(7)?,
                         created_at: r.get(8)?,
                         updated_at: r.get(9)?,
@@ -349,79 +405,87 @@ impl Store {
                 item.confidential,
                 aad_kind(&item.kind),
             );
-            item.label = String::from_utf8(self.open(&b, &ct)?).map_err(|e| e.to_string())?;
+            item.label = String::from_utf8(self.open_item(&b, &ct)?).map_err(|e| e.to_string())?;
+            item.category = cats.get(&item.category_id).cloned().unwrap_or_default();
+            item.environment = envs.get(&item.environment_id).cloned().unwrap_or_default();
             items.push(item);
         }
         Ok(items)
     }
 
     pub(crate) fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), String> {
-        self.update_live(
-            "UPDATE items SET pinned=?1, updated_at=?2 WHERE id=?3 AND deleted_at IS NULL",
-            params![pinned as i64, now_ms(), id],
-        )
-    }
-
-    /// Tombstone `id` and return its blob name, which the caller deletes after
-    /// this commit.
-    pub(crate) fn delete(&self, id: &str) -> Result<Option<String>, String> {
-        let row = self.row(id)?;
-        let now = now_ms();
+        self.row(id)?;
         self.conn
             .execute(
-                "UPDATE items SET deleted_at=?1, updated_at=?1, label=NULL, body=NULL, file_meta=NULL, \
-                 blob_name=NULL, content_type=NULL, mime=NULL, size=NULL, category=NULL, \
-                 environment=NULL WHERE id=?2",
-                params![now, id],
+                "UPDATE items SET pinned=?1, updated_at=?2 WHERE id=?3 AND deleted_at IS NULL",
+                params![pinned as i64, now_ms(), id],
             )
             .map_err(sql)?;
-        Ok(row.blob_name)
-    }
-
-    /// Names of every blob a live Item references.
-    pub(crate) fn live_blob_names(&self) -> Result<HashSet<String>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT blob_name FROM items WHERE deleted_at IS NULL AND blob_name IS NOT NULL",
-            )
-            .map_err(sql)?;
-        let names = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(sql)?
-            .collect::<Result<_, _>>()
-            .map_err(sql)?;
-        Ok(names)
-    }
-
-    pub(crate) fn list_categories(&self) -> Result<Vec<String>, String> {
-        self.strings(
-            "SELECT DISTINCT category FROM items WHERE deleted_at IS NULL ORDER BY category",
-        )
-    }
-
-    pub(crate) fn list_environments(&self) -> Result<Vec<String>, String> {
-        self.strings(
-            "SELECT DISTINCT environment FROM items WHERE deleted_at IS NULL ORDER BY environment",
-        )
-    }
-
-    fn strings(&self, q: &str) -> Result<Vec<String>, String> {
-        let mut stmt = self.conn.prepare(q).map_err(sql)?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(sql)?;
-        rows.collect::<Result<_, _>>().map_err(sql)
-    }
-
-    fn update_live(&self, q: &str, p: impl rusqlite::Params) -> Result<(), String> {
-        self.conn.execute(q, p).map_err(sql)?;
         Ok(())
     }
 
-    pub(crate) fn set_environment(&self, id: &str, environment: &str) -> Result<(), String> {
-        self.update_live(
-            "UPDATE items SET environment=?1, updated_at=?2 WHERE id=?3 AND deleted_at IS NULL",
-            params![environment, now_ms(), id],
+    /// Tombstone `id`, drop its appearance and Tray references, and return the
+    /// blob names the caller deletes after this commit.
+    pub(crate) fn delete(&self, id: &str) -> Result<Vec<String>, String> {
+        let row = self.row(id)?;
+        let now = now_ms();
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "UPDATE items SET deleted_at=?1, updated_at=?1, label=NULL, body=NULL, file_meta=NULL, \
+             blob_name=NULL, content_type=NULL, mime=NULL, size=NULL, category_id=NULL, \
+             environment_id=NULL WHERE id=?2",
+            params![now, id],
         )
+        .map_err(sql)?;
+        let mut gone: Vec<String> = row.blob_name.into_iter().collect();
+        gone.extend(crate::appearance::drop_appearance(
+            &tx,
+            crate::appearance::OwnerKind::Item,
+            id,
+        )?);
+        tx.execute("DELETE FROM tray_entries WHERE item_id=?1", [id])
+            .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(gone)
+    }
+
+    /// Names of every blob a live record references (Items, covers, clips,
+    /// Tray files, legacy files awaiting import).
+    pub(crate) fn live_blob_names(&self) -> Result<HashSet<String>, String> {
+        let mut names = HashSet::new();
+        for q in [
+            "SELECT blob_name FROM items WHERE deleted_at IS NULL AND blob_name IS NOT NULL",
+            "SELECT cover_blob FROM appearance WHERE cover_blob IS NOT NULL",
+            "SELECT blob_name FROM clips WHERE blob_name IS NOT NULL",
+            "SELECT thumb_blob FROM clips WHERE thumb_blob IS NOT NULL",
+            "SELECT blob_name FROM tray_entries WHERE blob_name IS NOT NULL",
+            "SELECT blob_name FROM legacy_files",
+        ] {
+            let mut stmt = self.conn.prepare(q).map_err(sql)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(sql)?;
+            for n in rows {
+                names.insert(n.map_err(sql)?);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Move an Item to another Environment, into the Category of the same
+    /// name there (created if missing).
+    pub(crate) fn set_environment(&self, id: &str, environment: &str) -> Result<(), String> {
+        let row = self.row(id)?;
+        let tx = self.conn.unchecked_transaction().map_err(sql)?;
+        let cat_name = match &row.category_id {
+            Some(c) => self.category_name(&tx, c)?,
+            None => crate::taxonomy::UNCATEGORIZED.to_string(),
+        };
+        let (env_id, cat_id) = self.place(&tx, environment, &cat_name)?;
+        tx.execute(
+            "UPDATE items SET environment_id=?1, category_id=?2, updated_at=?3 WHERE id=?4",
+            params![env_id, cat_id, now_ms(), id],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
 
     /// Edit an Item. `value` replaces a text Item's body (ignored for files).
@@ -431,7 +495,7 @@ impl Store {
     /// is written under a new name and swapped in by the commit; the caller
     /// deletes the returned old blob name afterwards.
     pub(crate) fn update_item(
-        &mut self,
+        &self,
         id: &str,
         label: &str,
         category: &str,
@@ -442,7 +506,7 @@ impl Store {
         let row = self.row(id)?;
         let kind = aad_kind(&row.kind);
         let nb = |f| Binding::item(id, f, confidential, kind);
-        let label_ct = self.seal(&nb(field::LABEL), label.as_bytes())?;
+        let label_ct = self.s.seal(&nb(field::LABEL), label.as_bytes())?;
         let flag_changed = row.confidential != confidential;
 
         let mut body_ct = row.body.clone();
@@ -457,7 +521,7 @@ impl Store {
             };
             if let Some(body) = body {
                 size = Some(body.len() as i64);
-                body_ct = Some(self.seal(&nb(field::BODY), &body)?);
+                body_ct = Some(self.s.seal(&nb(field::BODY), &body)?);
             }
         }
 
@@ -467,7 +531,7 @@ impl Store {
         if row.kind == Kind::File && flag_changed {
             let meta_pt = self.decrypt_field(id, &row, field::FILE_META, &row.file_meta)?;
             let meta: FileMeta = serde_json::from_slice(&meta_pt).map_err(|e| e.to_string())?;
-            meta_ct = Some(self.seal(&nb(field::FILE_META), &meta_pt)?);
+            meta_ct = Some(self.s.seal(&nb(field::FILE_META), &meta_pt)?);
             mime_cols = Some(if confidential {
                 (None, None)
             } else {
@@ -478,34 +542,24 @@ impl Store {
                 .blob_name
                 .as_deref()
                 .ok_or_else(|| format!("item {id} has no file"))?;
-            let mut reader = BlobReader::open(
-                &self.blob_dir,
+            let (name, _) = self.s.rebind_blob(
                 old,
-                &self.key,
-                self.key_id,
                 &Binding::item(id, field::FILE, row.confidential, kind),
-            )?;
-            let name = blobs::new_name();
-            blobs::write(
-                &self.blob_dir,
-                &name,
-                &self.key,
-                self.key_id,
                 &nb(field::FILE),
-                &mut reader,
             )?;
             new_blob = Some(name);
         }
 
         let res = (|| {
-            let tx = self.conn.transaction().map_err(sql)?;
+            let tx = self.conn.unchecked_transaction().map_err(sql)?;
+            let (env_id, cat_id) = self.place(&tx, environment, category)?;
             tx.execute(
-                "UPDATE items SET label=?1, category=?2, environment=?3, confidential=?4, \
+                "UPDATE items SET label=?1, category_id=?2, environment_id=?3, confidential=?4, \
                  body=?5, file_meta=?6, updated_at=?7 WHERE id=?8",
                 params![
                     label_ct,
-                    category,
-                    environment,
+                    cat_id,
+                    env_id,
                     confidential as i64,
                     body_ct,
                     meta_ct,
@@ -538,58 +592,10 @@ impl Store {
             Ok(()) => Ok(new_blob.and(row.blob_name)),
             Err(e) => {
                 if let Some(name) = &new_blob {
-                    let _ = blobs::delete(&self.blob_dir, name);
+                    let _ = blobs::delete(self.blob_dir(), name);
                 }
                 Err(e)
             }
         }
-    }
-
-    /// Rename a Category. Scoped to one Environment when `environment` is
-    /// `Some` (Categories are per-Environment); `None` renames it everywhere.
-    pub(crate) fn rename_category(
-        &self,
-        old: &str,
-        new: &str,
-        environment: Option<&str>,
-    ) -> Result<(), String> {
-        match environment {
-            Some(env) => self.update_live(
-                "UPDATE items SET category=?1, updated_at=?2 \
-                 WHERE category=?3 AND environment=?4 AND deleted_at IS NULL",
-                params![new, now_ms(), old, env],
-            ),
-            None => self.update_live(
-                "UPDATE items SET category=?1, updated_at=?2 WHERE category=?3 AND deleted_at IS NULL",
-                params![new, now_ms(), old],
-            ),
-        }
-    }
-
-    /// Delete a Category non-destructively: its Items fall back to
-    /// "Uncategorized". Scoped to one Environment when `environment` is `Some`.
-    pub(crate) fn delete_category(
-        &self,
-        cat: &str,
-        environment: Option<&str>,
-    ) -> Result<(), String> {
-        self.rename_category(cat, "Uncategorized", environment)
-    }
-
-    /// Rename an Environment: move every Item from the old name to the new one.
-    pub(crate) fn rename_environment(&self, old: &str, new: &str) -> Result<(), String> {
-        self.update_live(
-            "UPDATE items SET environment=?1, updated_at=?2 WHERE environment=?3 AND deleted_at IS NULL",
-            params![new, now_ms(), old],
-        )
-    }
-
-    /// Delete an Environment non-destructively: its Items move to `reassign_to`.
-    pub(crate) fn delete_environment(
-        &self,
-        environment: &str,
-        reassign_to: &str,
-    ) -> Result<(), String> {
-        self.rename_environment(environment, reassign_to)
     }
 }

@@ -138,3 +138,46 @@ fn a_failed_key_store_after_minting_aborts() {
     ));
     assert!(!env.data().exists());
 }
+
+/// The recovery path writes nothing, the database's `-wal` and `-shm` files
+/// included: probing a live WAL database (as a crash or another process
+/// leaves it) must not checkpoint, truncate or delete them.
+#[test]
+fn the_recovery_probe_leaves_wal_and_shm_byte_identical() {
+    let env = Env::new();
+    let core = env.open();
+    core.add_text_item("Note", "Home", "Personal", false, "hello")
+        .unwrap();
+    core.tray_add_text("t", "in the wal", false, None, false)
+        .unwrap();
+    // Copy the folder while the connection is open: a non-empty -wal with
+    // uncheckpointed pages, and its -shm.
+    let lost = Env::with_keys(MemKeys::empty());
+    copy_dir(&env.data(), &lost.data());
+    drop(core);
+    let wal = lost.data().join("quickboard.db-wal");
+    assert!(
+        std::fs::metadata(&wal).unwrap().len() > 0,
+        "the copy has a live WAL"
+    );
+    assert!(lost.data().join("quickboard.db-shm").exists());
+
+    let before = tree(lost.root.path());
+    let err = lost.try_open().err().expect("must refuse to open");
+    assert!(matches!(err, OpenError::Recovery), "{err}");
+    assert_eq!(
+        tree(lost.root.path()),
+        before,
+        "every file, -wal and -shm included"
+    );
+
+    // An empty -wal and a stale -shm next to a v3 database: still data,
+    // still untouched.
+    let checkpointed = Env::with_keys(MemKeys::empty());
+    copy_dir(&env.data(), &checkpointed.data());
+    std::fs::write(checkpointed.data().join("quickboard.db-wal"), b"").unwrap();
+    std::fs::write(checkpointed.data().join("quickboard.db-shm"), [7u8; 64]).unwrap();
+    let before = tree(checkpointed.root.path());
+    assert!(matches!(checkpointed.try_open(), Err(OpenError::Recovery)));
+    assert_eq!(tree(checkpointed.root.path()), before);
+}

@@ -1,9 +1,12 @@
 //! In-memory fakes of the platform seams, for core's own tests.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Mutex;
 
 use crate::crypto::DataKey;
-use crate::platform::{AuthError, Authorizer, KeyError, KeyProvider};
+use crate::platform::{
+    AuthError, Authorizer, Capture, ChangeCount, KeyError, KeyProvider, Pasteboard, PasteboardError,
+};
 
 /// A key store held in memory. Counts writes so tests can prove a key was, or
 /// was not, minted.
@@ -100,5 +103,78 @@ impl Authorizer for FakeAuth {
     fn authorize(&self, _reason: &str) -> Result<(), AuthError> {
         self.calls.set(self.calls.get() + 1);
         self.answer.clone()
+    }
+}
+
+/// An in-memory pasteboard with a change counter, like NSPasteboard's.
+#[derive(Default)]
+pub struct FakePasteboard {
+    state: Mutex<PbState>,
+}
+
+#[derive(Default)]
+struct PbState {
+    count: ChangeCount,
+    content: Option<Capture>,
+    types: Vec<String>,
+    writes: Vec<Capture>,
+}
+
+impl FakePasteboard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Another app copies text (optionally offering extra types).
+    pub fn copy_text(&self, text: &str, types: &[&str]) {
+        let mut s = self.state.lock().unwrap();
+        s.count += 1;
+        s.content = Some(Capture::Text(text.to_string()));
+        s.types = types.iter().map(|t| t.to_string()).collect();
+    }
+
+    /// Another app copies an image.
+    pub fn copy_image(&self, png: &[u8]) {
+        let mut s = self.state.lock().unwrap();
+        s.count += 1;
+        s.content = Some(Capture::ImagePng(png.to_vec()));
+        s.types.clear();
+    }
+
+    /// What Quickboard itself wrote, in order.
+    pub fn writes(&self) -> Vec<Capture> {
+        self.state.lock().unwrap().writes.clone()
+    }
+}
+
+impl Pasteboard for FakePasteboard {
+    fn write_text(&self, text: &str) -> Result<ChangeCount, PasteboardError> {
+        let mut s = self.state.lock().unwrap();
+        s.count += 1;
+        s.content = Some(Capture::Text(text.to_string()));
+        s.types.clear();
+        s.writes.push(Capture::Text(text.to_string()));
+        Ok(s.count)
+    }
+
+    fn write_image(&self, bytes: &[u8]) -> Result<ChangeCount, PasteboardError> {
+        let mut s = self.state.lock().unwrap();
+        s.count += 1;
+        s.content = Some(Capture::ImagePng(bytes.to_vec()));
+        s.types.clear();
+        s.writes.push(Capture::ImagePng(bytes.to_vec()));
+        Ok(s.count)
+    }
+
+    fn change_count(&self) -> ChangeCount {
+        self.state.lock().unwrap().count
+    }
+
+    fn offered_types(&self) -> Vec<String> {
+        self.state.lock().unwrap().types.clone()
+    }
+
+    fn read(&self) -> Option<Capture> {
+        self.state.lock().unwrap().content.clone()
     }
 }
