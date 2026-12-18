@@ -1,0 +1,6 @@
+# Cargo workspace (ADR 0003): the UI-free domain core plus the apps built on it.
+# During the Rune migration the Tauri app and (later) the Rune app both build
+# from here; the shared `target/` dir lives at the repo root.
+[workspace]
+resolver = "2"
+members = ["crates/quickboard-core", "src-tauri"]

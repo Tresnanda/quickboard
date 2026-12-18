@@ -17,8 +17,7 @@ pub struct Store {
 impl Store {
     pub fn open_in_memory(key: DataKey) -> Result<Self, String> {
         // Derive a unique temp dir so parallel tests don't collide.
-        let blob_dir = std::env::temp_dir()
-            .join(format!("qb-blobs-{}", uuid::Uuid::new_v4()));
+        let blob_dir = std::env::temp_dir().join(format!("qb-blobs-{}", uuid::Uuid::new_v4()));
         // Keep the clips file inside the unique dir so parallel tests stay isolated.
         let clips_path = blob_dir.join("clips.enc");
         Self::init(
@@ -46,7 +45,12 @@ impl Store {
         )
     }
 
-    fn init(conn: Connection, key: DataKey, blob_dir: PathBuf, clips_path: PathBuf) -> Result<Self, String> {
+    fn init(
+        conn: Connection,
+        key: DataKey,
+        blob_dir: PathBuf,
+        clips_path: PathBuf,
+    ) -> Result<Self, String> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS items(
                id TEXT PRIMARY KEY, label TEXT, kind TEXT, category TEXT,
@@ -61,10 +65,18 @@ impl Store {
             .and_then(|mut s| s.exists([]))
             .map_err(|e| e.to_string())?;
         if !has_env {
-            conn.execute("ALTER TABLE items ADD COLUMN environment TEXT NOT NULL DEFAULT 'Personal'", [])
-                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "ALTER TABLE items ADD COLUMN environment TEXT NOT NULL DEFAULT 'Personal'",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
         }
-        Ok(Self { conn, key, blob_dir, clips_path })
+        Ok(Self {
+            conn,
+            key,
+            blob_dir,
+            clips_path,
+        })
     }
 
     /// Persist the clipboard-history buffer (a JSON array) encrypted under the DEK.
@@ -98,7 +110,14 @@ impl Store {
         confidential: bool,
         value: &str,
     ) -> Result<String, String> {
-        self.add_text_at(label, category, environment, confidential, value, now_unix())
+        self.add_text_at(
+            label,
+            category,
+            environment,
+            confidential,
+            value,
+            now_unix(),
+        )
     }
 
     pub fn add_text_at(
@@ -122,6 +141,8 @@ impl Store {
         Ok(id)
     }
 
+    // Moved verbatim from the Tauri crate; M1b reshapes the Item API.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_file(
         &self,
         label: &str,
@@ -146,27 +167,39 @@ impl Store {
     }
 
     pub fn read_file_bytes(&self, id: &str) -> Result<(String, Vec<u8>), String> {
-        let body: Vec<u8> = self.conn
+        let body: Vec<u8> = self
+            .conn
             .query_row("SELECT body FROM items WHERE id=?1", [id], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         let meta: serde_json::Value =
             serde_json::from_slice(&crate::crypto::decrypt(&self.key, &body)?)
                 .map_err(|e| e.to_string())?;
         let filename = meta["filename"].as_str().unwrap_or("file").to_string();
-        Ok((filename, crate::blobs::read_blob(&self.blob_dir, self.key, id)?))
+        Ok((
+            filename,
+            crate::blobs::read_blob(&self.blob_dir, self.key, id)?,
+        ))
     }
 
     /// Read a file's mime + decrypted bytes — for in-app display (image covers).
     pub fn read_file(&self, id: &str) -> Result<(String, String, Vec<u8>), String> {
-        let body: Vec<u8> = self.conn
+        let body: Vec<u8> = self
+            .conn
             .query_row("SELECT body FROM items WHERE id=?1", [id], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         let meta: serde_json::Value =
             serde_json::from_slice(&crate::crypto::decrypt(&self.key, &body)?)
                 .map_err(|e| e.to_string())?;
         let filename = meta["filename"].as_str().unwrap_or("file").to_string();
-        let mime = meta["mime"].as_str().unwrap_or("application/octet-stream").to_string();
-        Ok((filename, mime, crate::blobs::read_blob(&self.blob_dir, self.key, id)?))
+        let mime = meta["mime"]
+            .as_str()
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        Ok((
+            filename,
+            mime,
+            crate::blobs::read_blob(&self.blob_dir, self.key, id)?,
+        ))
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), String> {
@@ -206,7 +239,11 @@ impl Store {
         let rows = stmt
             .query_map([], |r| {
                 let kind_str: String = r.get(2)?;
-                let kind = if kind_str == "File" { Kind::File } else { Kind::Text };
+                let kind = if kind_str == "File" {
+                    Kind::File
+                } else {
+                    Kind::Text
+                };
                 let body: Vec<u8> = r.get(11)?;
                 Ok((
                     Item {
@@ -259,25 +296,33 @@ impl Store {
     /// decide if a Touch ID gate is required before decrypting / releasing it.
     pub fn is_confidential(&self, id: &str) -> Result<bool, String> {
         self.conn
-            .query_row(
-                "SELECT confidential FROM items WHERE id=?1",
-                [id],
-                |r| r.get::<_, i64>(0),
-            )
+            .query_row("SELECT confidential FROM items WHERE id=?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
             .map(|v| v != 0)
             .map_err(|e| e.to_string())
     }
 
     pub fn list_categories(&self) -> Result<Vec<String>, String> {
-        let mut stmt = self.conn.prepare("SELECT DISTINCT category FROM items ORDER BY category").map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |r| r.get::<_,String>(0)).map_err(|e| e.to_string())?;
-        rows.collect::<Result<_,_>>().map_err(|e| e.to_string())
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT category FROM items ORDER BY category")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
     pub fn list_environments(&self) -> Result<Vec<String>, String> {
-        let mut stmt = self.conn.prepare("SELECT DISTINCT environment FROM items ORDER BY environment").map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |r| r.get::<_,String>(0)).map_err(|e| e.to_string())?;
-        rows.collect::<Result<_,_>>().map_err(|e| e.to_string())
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT environment FROM items ORDER BY environment")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
     pub fn set_environment(&self, id: &str, environment: &str) -> Result<(), String> {
@@ -310,7 +355,10 @@ impl Store {
         if let Some(v) = value {
             let body = encrypt(&self.key, v.as_bytes())?;
             self.conn
-                .execute("UPDATE items SET body=?1 WHERE id=?2", rusqlite::params![body, id])
+                .execute(
+                    "UPDATE items SET body=?1 WHERE id=?2",
+                    rusqlite::params![body, id],
+                )
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -319,7 +367,12 @@ impl Store {
     /// Rename a folder = relabel every item that carries the old category.
     /// Rename a folder. Scoped to one environment when `environment` is `Some`
     /// (categories are per-workspace); `None` renames it everywhere.
-    pub fn rename_category(&self, old: &str, new: &str, environment: Option<&str>) -> Result<(), String> {
+    pub fn rename_category(
+        &self,
+        old: &str,
+        new: &str,
+        environment: Option<&str>,
+    ) -> Result<(), String> {
         let res = match environment {
             Some(env) => self.conn.execute(
                 "UPDATE items SET category=?1, updated_at=?2 WHERE category=?3 AND environment=?4",
@@ -421,7 +474,16 @@ mod tests {
     #[test]
     fn timestamps_are_set_and_update_pins() {
         let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        let id = s.add_text_at("Plate", "Home", "Personal", false, "B1234XYZ", 1_700_000_000).unwrap();
+        let id = s
+            .add_text_at(
+                "Plate",
+                "Home",
+                "Personal",
+                false,
+                "B1234XYZ",
+                1_700_000_000,
+            )
+            .unwrap();
         let items = s.list().unwrap();
         assert_eq!(items[0].created_at, 1_700_000_000);
         assert!(!items[0].pinned);
@@ -434,7 +496,17 @@ mod tests {
     #[test]
     fn add_file_lists_as_file_and_reads_back() {
         let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        let id = s.add_file("KTP", "Identity", "Personal", true, "ktp.png", "image/png", b"PNGBYTES").unwrap();
+        let id = s
+            .add_file(
+                "KTP",
+                "Identity",
+                "Personal",
+                true,
+                "ktp.png",
+                "image/png",
+                b"PNGBYTES",
+            )
+            .unwrap();
         let it = &s.list().unwrap()[0];
         assert!(matches!(it.kind, crate::model::Kind::File));
         let (name, bytes) = s.read_file_bytes(&id).unwrap();
@@ -445,7 +517,16 @@ mod tests {
     #[test]
     fn list_exposes_mime_for_nonconfidential_files() {
         let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        s.add_file("Logo", "Brand", "Personal", false, "logo.png", "image/png", b"PNG").unwrap();
+        s.add_file(
+            "Logo",
+            "Brand",
+            "Personal",
+            false,
+            "logo.png",
+            "image/png",
+            b"PNG",
+        )
+        .unwrap();
         let items = s.list().unwrap();
         assert_eq!(items[0].mime.as_deref(), Some("image/png"));
     }
@@ -476,11 +557,39 @@ mod tests {
         assert!(s.load_clips().is_err());
     }
 
+    /// A confidential item stored via the real Store reports `is_confidential == true`,
+    /// so the Confidential gate actually engages. Guards against a regression where
+    /// the flag stops round-tripping and every item silently becomes
+    /// non-confidential (which would bypass the prompt).
+    #[test]
+    fn confidential_flag_round_trips_through_store() {
+        let store = Store::open_in_memory(new_key()).unwrap();
+        let id = store
+            .add_text("KTP number", "Identity", "Personal", true, "1234567890")
+            .unwrap();
+        assert_eq!(store.is_confidential(&id), Ok(true));
+
+        let plain = store
+            .add_text("Nickname", "Personal", "Personal", false, "hi")
+            .unwrap();
+        assert_eq!(store.is_confidential(&plain), Ok(false));
+    }
+
     #[test]
     fn list_omits_mime_for_text_and_confidential() {
         let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        s.add_text("Note", "Home", "Personal", false, "hello").unwrap();
-        s.add_file("KTP", "Identity", "Personal", true, "ktp.png", "image/png", b"PNG").unwrap();
+        s.add_text("Note", "Home", "Personal", false, "hello")
+            .unwrap();
+        s.add_file(
+            "KTP",
+            "Identity",
+            "Personal",
+            true,
+            "ktp.png",
+            "image/png",
+            b"PNG",
+        )
+        .unwrap();
         for it in s.list().unwrap() {
             assert_eq!(it.mime, None);
         }

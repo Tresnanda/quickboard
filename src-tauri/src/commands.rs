@@ -1,63 +1,58 @@
-use std::sync::Mutex;
-use tauri::State;
-use crate::store::Store;
-use crate::model::Item;
+use std::sync::Arc;
 
-/// Run the (blocking) Touch ID prompt on a blocking worker so the webview / main
-/// thread never freezes while the system prompt is up. Returns `Err` on cancel,
-/// failure, or a Mac with no biometrics enrolled.
-async fn require_biometric() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(crate::confidential::biometric_roundtrip)
+use quickboard_core::{Core, Item};
+use tauri::State;
+
+use crate::confidential::TouchId;
+
+// Every command here is a thin wrapper: argument mapping plus Tauri/AppKit work.
+// Domain logic, persistence and the Confidential gate live in quickboard-core.
+
+/// Run a gated core operation on a blocking worker with the Touch ID
+/// authorizer. A confidential item raises the system prompt, which must never
+/// freeze the webview / main thread; core releases its store lock while the
+/// prompt is up.
+async fn gated<T, F>(core: &Arc<Core>, op: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Core, &TouchId) -> Result<T, String> + Send + 'static,
+{
+    let core = Arc::clone(core);
+    tauri::async_runtime::spawn_blocking(move || op(&core, &TouchId))
         .await
         .map_err(|e| format!("biometric task failed: {e:?}"))?
-        .map(|_| ())
-}
-
-/// Single seam every confidential-egress command routes through: release the value
-/// only after `authorize` succeeds. In production `authorize` is `require_biometric()`
-/// (the Touch ID round-trip); tests inject stub futures to drive the decision table
-/// without an interactive prompt. Futures are lazy in Rust, so passing an un-awaited
-/// `require_biometric()` here never fires the prompt for a non-confidential item.
-async fn gate_confidential<F>(confidential: bool, authorize: F) -> Result<(), String>
-where
-    F: std::future::Future<Output = Result<(), String>>,
-{
-    if confidential {
-        authorize.await?;
-    }
-    Ok(())
 }
 
 #[tauri::command]
-pub fn list_items(store: State<Mutex<Store>>) -> Result<Vec<Item>, String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).list()
+pub fn list_items(core: State<Arc<Core>>) -> Result<Vec<Item>, String> {
+    core.list_items()
 }
 
 #[tauri::command]
 pub fn add_text_item(
-    store: State<Mutex<Store>>,
+    core: State<Arc<Core>>,
     label: String,
     category: String,
     environment: String,
     confidential: bool,
     value: String,
 ) -> Result<String, String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add_text(&label, &category, &environment, confidential, &value)
+    core.add_text_item(&label, &category, &environment, confidential, &value)
 }
 
 #[tauri::command]
-pub fn list_environments(store: State<Mutex<Store>>) -> Result<Vec<String>, String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).list_environments()
+pub fn list_environments(core: State<Arc<Core>>) -> Result<Vec<String>, String> {
+    core.list_environments()
 }
 
 #[tauri::command]
-pub fn set_environment(store: State<Mutex<Store>>, id: String, environment: String) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set_environment(&id, &environment)
+pub fn set_environment(core: State<Arc<Core>>, id: String, environment: String) -> Result<(), String> {
+    core.set_environment(&id, &environment)
 }
 
 #[tauri::command]
 pub fn update_item(
-    store: State<Mutex<Store>>,
+    core: State<Arc<Core>>,
     id: String,
     label: String,
     category: String,
@@ -65,93 +60,74 @@ pub fn update_item(
     confidential: bool,
     value: Option<String>,
 ) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).update_item(&id, &label, &category, &environment, confidential, value.as_deref())
+    core.update_item(&id, &label, &category, &environment, confidential, value.as_deref())
+}
+
+/// Decrypt a text item's value. Confidential items require a Touch ID unlock
+/// first (gated inside core).
+#[tauri::command]
+pub async fn get_text_value(core: State<'_, Arc<Core>>, id: String) -> Result<String, String> {
+    gated(core.inner(), move |core, auth| core.get_text_value(&id, auth)).await
 }
 
 #[tauri::command]
-pub async fn get_text_value(store: State<'_, Mutex<Store>>, id: String) -> Result<String, String> {
-    // Confidential items require a Touch ID unlock before we decrypt + return.
-    // SECURITY: gate_confidential must run before any read of the body.
-    let confidential = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_confidential(&id)? };
-    gate_confidential(confidential, require_biometric()).await?;
-    let value = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_text(&id)? };
-    Ok(value)
+pub fn set_pinned(core: State<Arc<Core>>, id: String, pinned: bool) -> Result<(), String> {
+    core.set_pinned(&id, pinned)
 }
 
 #[tauri::command]
-pub fn set_pinned(store: State<Mutex<Store>>, id: String, pinned: bool) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set_pinned(&id, pinned)
+pub fn delete_item(core: State<Arc<Core>>, id: String) -> Result<(), String> {
+    core.delete_item(&id)
 }
 
 #[tauri::command]
-pub fn delete_item(store: State<Mutex<Store>>, id: String) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delete(&id)
-}
-
-#[tauri::command]
-pub fn list_categories(store: State<Mutex<Store>>) -> Result<Vec<String>, String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).list_categories()
+pub fn list_categories(core: State<Arc<Core>>) -> Result<Vec<String>, String> {
+    core.list_categories()
 }
 
 /// Persist the clipboard-history buffer, encrypted under the DEK. Callable from
 /// any window (writes originate from main/summon/tray).
 #[tauri::command]
-pub fn clip_history_save(store: State<Mutex<Store>>, json: String) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).save_clips(&json)
+pub fn clip_history_save(core: State<Arc<Core>>, json: String) -> Result<(), String> {
+    core.save_clip_history(&json)
 }
 
 /// Load + decrypt the clipboard-history buffer (JSON array; `"[]"` when absent).
 #[tauri::command]
-pub fn clip_history_load(store: State<Mutex<Store>>) -> Result<String, String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).load_clips()
+pub fn clip_history_load(core: State<Arc<Core>>) -> Result<String, String> {
+    core.load_clip_history()
 }
 
 #[tauri::command]
-pub fn add_file_item(store: State<Mutex<Store>>, label: String, category: String,
+pub fn add_file_item(core: State<Arc<Core>>, label: String, category: String,
                      environment: String, confidential: bool, src_path: String) -> Result<String, String> {
-    let bytes = std::fs::read(&src_path).map_err(|e| e.to_string())?;
-    let filename = std::path::Path::new(&src_path).file_name()
-        .and_then(|s| s.to_str()).unwrap_or("file").to_string();
-    let mime = mime_guess_from_name(&filename);
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add_file(&label, &category, &environment, confidential, &filename, &mime, &bytes)
-}
-
-fn mime_guess_from_name(name: &str) -> String {
-    match name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
-        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp",
-        "gif" => "image/gif", "heic" => "image/heic", "pdf" => "application/pdf",
-        _ => "application/octet-stream",
-    }.to_string()
+    core.add_file_item(&label, &category, &environment, confidential, &src_path)
 }
 
 /// Read any image file the user picked (folder cover) into a `data:` URL.
 #[tauri::command]
 pub fn read_image_as_data_url(path: String) -> Result<String, String> {
-    use base64::Engine as _;
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let mime = mime_guess_from_name(&path);
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok(format!("data:{mime};base64,{b64}"))
+    quickboard_core::files::read_image_as_data_url(&path)
 }
 
 #[tauri::command]
-pub fn rename_category(store: State<Mutex<Store>>, old: String, new: String, environment: Option<String>) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).rename_category(&old, &new, environment.as_deref())
+pub fn rename_category(core: State<Arc<Core>>, old: String, new: String, environment: Option<String>) -> Result<(), String> {
+    core.rename_category(&old, &new, environment.as_deref())
 }
 
 #[tauri::command]
-pub fn delete_category(store: State<Mutex<Store>>, category: String, environment: Option<String>) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delete_category(&category, environment.as_deref())
+pub fn delete_category(core: State<Arc<Core>>, category: String, environment: Option<String>) -> Result<(), String> {
+    core.delete_category(&category, environment.as_deref())
 }
 
 #[tauri::command]
-pub fn rename_environment(store: State<Mutex<Store>>, old: String, new: String) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).rename_environment(&old, &new)
+pub fn rename_environment(core: State<Arc<Core>>, old: String, new: String) -> Result<(), String> {
+    core.rename_environment(&old, &new)
 }
 
 #[tauri::command]
-pub fn delete_environment(store: State<Mutex<Store>>, environment: String, reassign_to: String) -> Result<(), String> {
-    store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delete_environment(&environment, &reassign_to)
+pub fn delete_environment(core: State<Arc<Core>>, environment: String, reassign_to: String) -> Result<(), String> {
+    core.delete_environment(&environment, &reassign_to)
 }
 
 /// Return a file's bytes as a `data:` URL for in-app display (image covers).
@@ -159,29 +135,15 @@ pub fn delete_environment(store: State<Mutex<Store>>, environment: String, reass
 /// the UI only requests covers for non-confidential images, so the prompt is
 /// effectively never hit on the board.
 #[tauri::command]
-pub async fn get_image_data_url(store: State<'_, Mutex<Store>>, id: String) -> Result<String, String> {
-    use base64::Engine as _;
-    // SECURITY: gate_confidential must run before any read of the body.
-    let confidential = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_confidential(&id)? };
-    gate_confidential(confidential, require_biometric()).await?;
-    let (_filename, mime, bytes) = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read_file(&id)? };
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok(format!("data:{mime};base64,{b64}"))
+pub async fn get_image_data_url(core: State<'_, Arc<Core>>, id: String) -> Result<String, String> {
+    gated(core.inner(), move |core, auth| core.image_data_url(&id, auth)).await
 }
 
+/// Decrypt a file into the drag temp dir for drag-out. A confidential file
+/// requires a Touch ID unlock before it leaves the vault (gated inside core).
 #[tauri::command]
-pub async fn file_to_temp(store: State<'_, Mutex<Store>>, app: tauri::AppHandle, id: String) -> Result<String, String> {
-    use tauri::Manager;
-    // A confidential file requires a Touch ID unlock before it leaves the vault.
-    // SECURITY: gate_confidential must run before any read of the body.
-    let confidential = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_confidential(&id)? };
-    gate_confidential(confidential, require_biometric()).await?;
-    let (filename, bytes) = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read_file_bytes(&id)? };
-    let dir = app.path().temp_dir().map_err(|e| e.to_string())?.join("quickboard-drag");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let p = dir.join(filename);
-    std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
-    Ok(p.to_string_lossy().to_string())
+pub async fn file_to_temp(core: State<'_, Arc<Core>>, id: String) -> Result<String, String> {
+    gated(core.inner(), move |core, auth| core.file_to_temp(&id, auth)).await
 }
 
 /// Phase 1 "Summon anywhere": dismiss the panel and paste the value (already on the
@@ -247,14 +209,9 @@ pub fn summon_paste(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn summon_paste_image(store: State<'_, Mutex<Store>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
-    // SECURITY: gate_confidential must run before any read of the body.
-    let confidential = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_confidential(&id)? };
-    gate_confidential(confidential, require_biometric()).await?;
-    let (_filename, mime, bytes) = { store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read_file(&id)? };
-    if !mime.starts_with("image/") {
-        return Err("item is not an image".to_string());
-    }
+pub async fn summon_paste_image(core: State<'_, Arc<Core>>, app: tauri::AppHandle, id: String) -> Result<(), String> {
+    // Gated inside core: a confidential image needs Touch ID before it's read.
+    let bytes = gated(core.inner(), move |core, auth| core.read_image(&id, auth)).await?;
 
     #[cfg(target_os = "macos")]
     {
@@ -325,86 +282,16 @@ pub fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
 /// Write a small data-URL image to a temp file for use as a drag preview, so
 /// dragging a file item doesn't drag the full-size image around the screen.
 #[tauri::command]
-pub fn write_drag_icon(app: tauri::AppHandle, data_url: String) -> Result<String, String> {
-    use base64::Engine as _;
-    use tauri::Manager;
-    let b64 = data_url.split(',').nth(1).ok_or_else(|| "bad data url".to_string())?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
-    let dir = app.path().temp_dir().map_err(|e| e.to_string())?.join("quickboard-drag");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let p = dir.join("drag-icon.png");
-    std::fs::write(&p, &bytes).map_err(|e| e.to_string())?;
-    Ok(p.to_string_lossy().to_string())
+pub fn write_drag_icon(core: State<Arc<Core>>, data_url: String) -> Result<String, String> {
+    core.write_drag_icon(&data_url)
 }
 
 /// Write a tray text entry to a temp .txt file so it can ride along in a mixed
 /// (files + text) drag-out as a real file. Lives in the same temp dir the
 /// drop-to-save listeners ignore.
 #[tauri::command]
-pub fn stage_text_file(app: tauri::AppHandle, label: String, value: String) -> Result<String, String> {
-    use tauri::Manager;
-    let dir = app.path().temp_dir().map_err(|e| e.to_string())?.join("quickboard-drag");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let safe: String = label
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let trimmed = safe.trim();
-    let name: String = if trimmed.is_empty() { "note".to_string() } else { trimmed.chars().take(40).collect() };
-    let p = dir.join(format!("{name}.txt"));
-    std::fs::write(&p, value).map_err(|e| e.to_string())?;
-    Ok(p.to_string_lossy().to_string())
-}
-
-/// The durable directory staged tray files live in. NOT the OS temp dir: macOS
-/// reaps files under `/var/folders/.../T/` after ~3 days, but the tray keeps a path
-/// reference indefinitely (localStorage), so a staged image that outlived its bytes
-/// silently "turned into a file". Living under app-data, staged bytes survive
-/// reboots; orphans are reclaimed by `sweep_staged_files` on startup (not on remove,
-/// which is undoable).
-fn staged_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    use tauri::Manager;
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("staged"))
-}
-
-/// Filename extension for a known image mime (empty when unknown).
-fn ext_for_mime(mime: &str) -> &'static str {
-    match mime {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/svg+xml" => "svg",
-        "image/heic" => "heic",
-        "image/bmp" => "bmp",
-        "image/tiff" => "tiff",
-        _ => "",
-    }
-}
-
-fn now_nanos() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-}
-
-/// Write `bytes` to `root/<stamp>/<clean name>` and return the path. A unique
-/// per-file subdir keeps the basename clean (it drives the committed filename +
-/// mime) while avoiding collisions. `ext` backfills an extension when `name` has
-/// none.
-fn write_staged(root: &std::path::Path, stamp: u128, name: &str, ext: &str, bytes: &[u8]) -> Result<String, String> {
-    let safe: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '.' || c == ' ' || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let trimmed = safe.trim();
-    let mut fname: String = if trimmed.is_empty() { "image".to_string() } else { trimmed.chars().take(60).collect() };
-    if !fname.contains('.') && !ext.is_empty() {
-        fname = format!("{fname}.{ext}");
-    }
-    let dir = root.join(format!("{stamp:x}"));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let p = dir.join(&fname);
-    std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
-    Ok(p.to_string_lossy().to_string())
+pub fn stage_text_file(core: State<Arc<Core>>, label: String, value: String) -> Result<String, String> {
+    core.stage_text_file(&label, &value)
 }
 
 /// Write a blob dropped into the webview to the durable staged dir so it can be
@@ -412,126 +299,36 @@ fn write_staged(root: &std::path::Path, stamp: u128, name: &str, ext: &str, byte
 /// `data:` URL), not a path — and with native drag-drop disabled on the tray,
 /// Finder files arrive as bytes too.
 #[tauri::command]
-pub fn stage_blob_file(app: tauri::AppHandle, data_url: String, name: String) -> Result<String, String> {
-    use base64::Engine as _;
-    let comma = data_url.find(',').ok_or_else(|| "bad data url".to_string())?;
-    let header = &data_url[..comma];
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data_url[comma + 1..].as_bytes())
-        .map_err(|e| e.to_string())?;
-    let mime = header.strip_prefix("data:").and_then(|h| h.split(';').next()).unwrap_or("");
-    write_staged(&staged_root(&app)?, now_nanos(), &name, ext_for_mime(mime), &bytes)
+pub fn stage_blob_file(core: State<Arc<Core>>, data_url: String, name: String) -> Result<String, String> {
+    core.stage_blob_file(&data_url, &name)
 }
 
 /// Copy an already-written file (a Clipboard-lane image lives in the ephemeral clip
 /// temp dir) into the durable staged dir, so a Shelf entry that references it
 /// survives temp reaping. `mime` backfills an extension when `name` has none.
 #[tauri::command]
-pub fn persist_staged_file(app: tauri::AppHandle, path: String, name: String, mime: Option<String>) -> Result<String, String> {
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    write_staged(&staged_root(&app)?, now_nanos(), &name, ext_for_mime(mime.as_deref().unwrap_or("")), &bytes)
+pub fn persist_staged_file(core: State<Arc<Core>>, path: String, name: String, mime: Option<String>) -> Result<String, String> {
+    core.persist_staged_file(&path, &name, mime.as_deref())
 }
 
 /// Return the subset of `paths` that still exist on disk — lets the tray prune
 /// entries whose staged bytes were already reaped (they're unrecoverable).
 #[tauri::command]
 pub fn existing_paths(paths: Vec<String>) -> Vec<String> {
-    paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect()
+    quickboard_core::staging::existing_paths(paths)
 }
 
-/// Whether `p` was modified within `grace` (unknown/future mtime counts as old).
-fn young(p: &std::path::Path, grace: std::time::Duration) -> bool {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .map(|age| age < grace)
-        .unwrap_or(false)
-}
-
-/// Remove files under `root` not in `keep` (and older than `grace`), dropping the
-/// now-empty stamp subdirs. Best-effort: per-entry errors are skipped. Returns the
-/// count removed.
-fn sweep_dir(root: &std::path::Path, keep: &std::collections::HashSet<String>, grace: std::time::Duration) -> u32 {
-    let mut removed = 0u32;
-    let subdirs = match std::fs::read_dir(root) {
-        Ok(e) => e,
-        Err(_) => return 0, // no staged dir yet — nothing to reclaim
-    };
-    for sub in subdirs.flatten() {
-        let subdir = sub.path();
-        if !subdir.is_dir() {
-            continue;
-        }
-        let mut kept_any = false;
-        if let Ok(files) = std::fs::read_dir(&subdir) {
-            for f in files.flatten() {
-                let p = f.path();
-                let path_str = p.to_string_lossy().to_string();
-                if keep.contains(&path_str) || young(&p, grace) {
-                    kept_any = true; // referenced, or too fresh to judge — leave it
-                } else if std::fs::remove_file(&p).is_ok() {
-                    removed += 1;
-                } else {
-                    kept_any = true;
-                }
-            }
-        }
-        if !kept_any {
-            let _ = std::fs::remove_dir_all(&subdir);
-        }
-    }
-    removed
-}
-
-/// Like `sweep_dir`, but for a flat layout: remove files directly under `root`
-/// not in `keep` (and older than `grace`); subdirectories are skipped. Best-effort:
-/// per-entry errors are skipped. Returns the count removed.
-fn sweep_flat_dir(root: &std::path::Path, keep: &std::collections::HashSet<String>, grace: std::time::Duration) -> u32 {
-    let mut removed = 0u32;
-    let entries = match std::fs::read_dir(root) {
-        Ok(e) => e,
-        Err(_) => return 0, // no temp dir yet — nothing to reclaim
-    };
-    for f in entries.flatten() {
-        let p = f.path();
-        if p.is_dir() {
-            continue;
-        }
-        let path_str = p.to_string_lossy().to_string();
-        if keep.contains(&path_str) || young(&p, grace) {
-            continue; // referenced, or too fresh to judge — leave it
-        }
-        if std::fs::remove_file(&p).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
-}
-
-/// Delete staged files no longer referenced by the tray. Run on startup: no undo is
-/// pending across a restart, so an unreferenced file is a true orphan. A short mtime
-/// grace spares a file another window staged mid-startup.
+/// Delete staged files no longer referenced by the tray. Run on startup.
 #[tauri::command]
-pub fn sweep_staged_files(app: tauri::AppHandle, keep: Vec<String>) -> Result<u32, String> {
-    let root = staged_root(&app)?;
-    Ok(sweep_dir(&root, &keep.into_iter().collect(), std::time::Duration::from_secs(30)))
+pub fn sweep_staged_files(core: State<Arc<Core>>, keep: Vec<String>) -> Result<u32, String> {
+    Ok(core.sweep_staged_files(keep))
 }
 
 /// Delete plaintext temp files (drag-out decrypts, clipboard captures) no
-/// longer referenced by the tray/clipboard. Run on startup; a generous mtime
-/// grace spares files from a drag or capture still in flight.
+/// longer referenced by the tray/clipboard. Run on startup.
 #[tauri::command]
-pub fn sweep_temp_files(app: tauri::AppHandle, keep: Vec<String>) -> Result<u32, String> {
-    use tauri::Manager;
-    let keep: std::collections::HashSet<String> = keep.into_iter().collect();
-    let tmp = app.path().temp_dir().map_err(|e| e.to_string())?;
-    let grace = std::time::Duration::from_secs(300);
-    let mut n = sweep_flat_dir(&tmp.join("quickboard-drag"), &keep, grace);
-    // quickboard-clip nests per-capture stamp subdirs — same layout as the
-    // staged dir, so the existing subdir sweeper is the right tool.
-    n += sweep_dir(&tmp.join("quickboard-clip"), &keep, grace);
-    Ok(n)
+pub fn sweep_temp_files(core: State<Arc<Core>>, keep: Vec<String>) -> Result<u32, String> {
+    Ok(core.sweep_temp_files(keep))
 }
 
 /// Whether the clipboard-history watcher captures copies. The poll thread runs
@@ -592,7 +389,7 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
                 let n = types.count();
                 for i in 0..n {
                     let s = types.objectAtIndex(i).to_string();
-                    if s == "org.nspasteboard.ConcealedType" || s == "org.nspasteboard.TransientType" || s == "org.nspasteboard.AutoGeneratedType" {
+                    if quickboard_core::clipboard::is_concealed_type(&s) {
                         concealed = true;
                         break;
                     }
@@ -607,7 +404,7 @@ pub fn start_clipboard_watch(app: tauri::AppHandle) {
                 let value = text.to_string();
                 let trimmed = value.trim();
                 if !trimmed.is_empty() {
-                    let is_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+                    let is_url = quickboard_core::clipboard::is_url(trimmed);
                     let _ = app.emit("clipboard:new", serde_json::json!({ "kind": "text", "value": value, "isUrl": is_url, "sourceApp": source_app }));
                     continue;
                 }
@@ -643,12 +440,9 @@ fn capture_clipboard_image(app: &tauri::AppHandle, pb: &objc2_app_kit::NSPastebo
         return None;
     }
 
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let dir = app.path().temp_dir().ok()?.join("quickboard-clip").join(format!("{stamp:x}"));
-    std::fs::create_dir_all(&dir).ok()?;
-    let p = dir.join("clip.png");
-    std::fs::write(&p, &png_bytes).ok()?;
-    Some(p.to_string_lossy().to_string())
+    // Core writes it to <temp>/quickboard-clip/<stamp:x>/clip.png.
+    let core = app.try_state::<std::sync::Arc<quickboard_core::Core>>()?;
+    core.write_clip_capture(&png_bytes).ok()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -955,189 +749,11 @@ pub fn open_accessibility_settings() {
 /// Path comes from the OS save dialog — same trust level as other path-taking commands.
 #[tauri::command]
 pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
-    std::fs::write(&path, contents).map_err(|e| e.to_string())
+    quickboard_core::files::save_text_file(&path, &contents)
 }
 
 /// Read a UTF-8 text file from a user-chosen path (backup import).
 #[tauri::command]
 pub fn read_text_file(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-    use std::time::Duration;
-
-    // A private scratch dir under the OS temp dir — these tests exercise the pure
-    // staged-file helpers, which take a root path (no AppHandle needed).
-    fn scratch(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("qb-cmd-test-{tag}-{}", now_nanos()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn save_and_read_text_file_round_trip() {
-        let root = scratch("txtfile");
-        let p = root.join("quickboard-backup.json");
-        let path = p.to_string_lossy().to_string();
-        let contents = "{\"version\":1,\"items\":[]}";
-        save_text_file(path.clone(), contents.to_string()).unwrap();
-        assert_eq!(read_text_file(path).unwrap(), contents);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn write_staged_backfills_extension_from_mime() {
-        let root = scratch("ext");
-        let p = write_staged(&root, 0x1a, "logo", ext_for_mime("image/png"), b"PNG").unwrap();
-        assert!(p.ends_with("logo.png"), "got {p}");
-        assert_eq!(std::fs::read(&p).unwrap(), b"PNG");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn write_staged_keeps_existing_extension_and_names_empty_image() {
-        let root = scratch("keep");
-        let p = write_staged(&root, 1, "pic.jpg", "png", b"x").unwrap();
-        assert!(p.ends_with("pic.jpg"), "got {p}");
-        let q = write_staged(&root, 2, "   ", "png", b"y").unwrap();
-        assert!(q.ends_with("image.png"), "got {q}");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn existing_paths_keeps_only_files_that_exist() {
-        let root = scratch("exist");
-        let real = write_staged(&root, 3, "a.png", "", b"z").unwrap();
-        let gone = root.join("nope").join("x.png").to_string_lossy().to_string();
-        assert_eq!(existing_paths(vec![real.clone(), gone]), vec![real]);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn sweep_removes_orphans_but_keeps_referenced() {
-        let root = scratch("sweep");
-        let keep = write_staged(&root, 0xaa, "keep.png", "", b"1").unwrap();
-        let orphan = write_staged(&root, 0xbb, "orphan.png", "", b"2").unwrap();
-        let set: HashSet<String> = [keep.clone()].into_iter().collect();
-        // grace 0: nothing counts as "young", so the orphan is eligible immediately.
-        assert_eq!(sweep_dir(&root, &set, Duration::ZERO), 1);
-        assert!(std::path::Path::new(&keep).exists());
-        assert!(!std::path::Path::new(&orphan).exists());
-        assert!(root.join("aa").exists()); // referenced entry's subdir stays
-        assert!(!root.join("bb").exists()); // emptied subdir is pruned
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn sweep_grace_spares_fresh_files() {
-        let root = scratch("grace");
-        let fresh = write_staged(&root, 0xcc, "fresh.png", "", b"3").unwrap();
-        // a just-written file is too young to reclaim even when unreferenced.
-        assert_eq!(sweep_dir(&root, &HashSet::new(), Duration::from_secs(3600)), 0);
-        assert!(std::path::Path::new(&fresh).exists());
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    // --- The Touch ID egress gate (the app's core security invariant) ---------
-    //
-    // `gate_confidential` is the seam every confidential-egress command routes
-    // through. In production the authorizer is the interactive Touch ID round-trip;
-    // here we inject stub futures to drive the decision table without a prompt. A
-    // dropped guard in any of the four commands would leave one of these unproven.
-
-    /// A non-confidential item must NEVER trigger the authorizer (no prompt on the
-    /// board): the authorizer panics if awaited, so reaching it fails the test.
-    #[test]
-    fn gate_skips_authorizer_when_not_confidential() {
-        let result = tauri::async_runtime::block_on(gate_confidential(false, async {
-            panic!("authorizer must not run for a non-confidential item");
-        }));
-        assert_eq!(result, Ok(()));
-    }
-
-    /// A confidential item proceeds only when the authorizer succeeds.
-    #[test]
-    fn gate_proceeds_on_successful_auth() {
-        let result = tauri::async_runtime::block_on(gate_confidential(true, async { Ok(()) }));
-        assert_eq!(result, Ok(()));
-    }
-
-    /// A confidential item is REFUSED when the authorizer fails (cancel / no
-    /// biometrics): the error propagates and no read of the body happens.
-    #[test]
-    fn gate_refuses_on_failed_auth() {
-        let result =
-            tauri::async_runtime::block_on(gate_confidential(true, async { Err("cancelled".to_string()) }));
-        assert_eq!(result, Err("cancelled".to_string()));
-    }
-
-    /// A confidential item stored via the real Store reports `is_confidential == true`,
-    /// so the commands' `gate_confidential(confidential, ..)` gate actually engages.
-    /// Guards against a regression where the flag stops round-tripping and every
-    /// item silently becomes non-confidential (which would bypass the prompt).
-    #[test]
-    fn confidential_flag_round_trips_through_store() {
-        let store = crate::store::Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        let id = store
-            .add_text("KTP number", "Identity", "Personal", true, "1234567890")
-            .unwrap();
-        assert_eq!(store.is_confidential(&id), Ok(true));
-
-        let plain = store
-            .add_text("Nickname", "Personal", "Personal", false, "hi")
-            .unwrap();
-        assert_eq!(store.is_confidential(&plain), Ok(false));
-    }
-
-    // Note: the quickboard-clip layout (root/<stamp:x>/clip.png) is the same shape
-    // `write_staged` produces, so `sweep_removes_orphans_but_keeps_referenced` above
-    // already proves `sweep_dir` handles it (reaps the orphan stamp subdir, keeps
-    // the referenced one). The tests below cover the flat quickboard-drag layout.
-
-    // A top-level file in a flat temp dir (the quickboard-drag layout).
-    fn write_flat(root: &std::path::Path, name: &str, bytes: &[u8]) -> String {
-        let p = root.join(name);
-        std::fs::write(&p, bytes).unwrap();
-        p.to_string_lossy().to_string()
-    }
-
-    #[test]
-    fn sweep_flat_removes_orphans_but_keeps_referenced() {
-        let root = scratch("flat-sweep");
-        let keep = write_flat(&root, "keep.png", b"1");
-        let orphan = write_flat(&root, "orphan.txt", b"2");
-        let set: HashSet<String> = [keep.clone()].into_iter().collect();
-        // grace 0: nothing counts as "young", so the orphan is eligible immediately.
-        assert_eq!(sweep_flat_dir(&root, &set, Duration::ZERO), 1);
-        assert!(std::path::Path::new(&keep).exists());
-        assert!(!std::path::Path::new(&orphan).exists());
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn sweep_flat_grace_spares_fresh_files() {
-        let root = scratch("flat-grace");
-        let fresh = write_flat(&root, "fresh.png", b"3");
-        // a just-written file is too young to reclaim even when unreferenced.
-        assert_eq!(sweep_flat_dir(&root, &HashSet::new(), Duration::from_secs(3600)), 0);
-        assert!(std::path::Path::new(&fresh).exists());
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn sweep_flat_skips_subdirs_and_missing_root() {
-        let root = scratch("flat-skip");
-        std::fs::create_dir_all(root.join("nested")).unwrap();
-        let inner = write_flat(&root.join("nested"), "inner.png", b"4");
-        // subdirectories (and their contents) are out of scope for the flat sweep.
-        assert_eq!(sweep_flat_dir(&root, &HashSet::new(), Duration::ZERO), 0);
-        assert!(std::path::Path::new(&inner).exists());
-        // a root that doesn't exist yet is a no-op, not an error.
-        assert_eq!(sweep_flat_dir(&root.join("nope"), &HashSet::new(), Duration::ZERO), 0);
-        std::fs::remove_dir_all(&root).ok();
-    }
+    quickboard_core::files::read_text_file(&path)
 }

@@ -3233,16 +3233,14 @@ dependencies = [
 name = "quickboard"
 version = "0.2.5"
 dependencies = [
- "aes-gcm",
  "base64 0.22.1",
  "enigo",
  "keyring",
  "objc2 0.6.4",
  "objc2-app-kit",
  "objc2-foundation 0.3.2",
- "rand 0.8.5",
+ "quickboard-core",
  "robius-authentication",
- "rusqlite",
  "serde",
  "serde_json",
  "tauri",
@@ -3254,6 +3252,18 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+]
+
+[[package]]
+name = "quickboard-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "rand 0.8.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

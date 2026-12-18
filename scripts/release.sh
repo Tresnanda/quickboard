@@ -47,7 +47,10 @@ fi
 
 pnpm tauri build
 
-BUNDLE="$ROOT/src-tauri/target/release/bundle"
+# The repo is a Cargo workspace, so bundles land in the workspace target dir
+# (repo-root `target/`, or $CARGO_TARGET_DIR) — ask cargo instead of guessing.
+TARGET_DIR="$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).target_directory))')"
+BUNDLE="$TARGET_DIR/release/bundle"
 TARGZ="$(ls "$BUNDLE"/macos/*.app.tar.gz 2>/dev/null | head -1 || true)"
 SIG="$(ls "$BUNDLE"/macos/*.app.tar.gz.sig 2>/dev/null | head -1 || true)"
 DMG="$(ls "$BUNDLE"/dmg/*.dmg 2>/dev/null | head -1 || true)"

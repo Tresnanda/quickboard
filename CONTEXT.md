@@ -5,6 +5,12 @@ notes, links, snippets, images, and files; summon them over any app with
 ⌥Space and paste at the cursor. Everything is encrypted at rest on the user's
 Mac; nothing touches a server.
 
+Domain logic and persistence live in the UI-free `quickboard-core` crate
+(`crates/quickboard-core`); the Tauri app (`src-tauri`) is a thin shell whose
+commands call `quickboard_core::Core` and implement its platform traits
+(ADR 0004). Rust files named below are in `crates/quickboard-core/src/`
+unless prefixed with `src-tauri/`.
+
 ## Ubiquitous language
 
 - **Item** — one saved thing (kind: `Text` or `File`; content type: note,
@@ -14,15 +20,17 @@ Mac; nothing touches a server.
   belongs to exactly one.
 - **Category** — folder within an environment. Cards get baked
   ShaderGradient covers keyed by name.
-- **Confidential item** — Touch-ID-gated. The gate lives server-side in Rust
-  (`gate_confidential` in `commands.rs`): every egress path (reveal, copy,
-  drag, paste) must authorize before any decrypt. Never add an egress path
-  that reads the body first.
+- **Confidential item** — Touch-ID-gated. The gate lives in core
+  (`gate_confidential` in `gate.rs`, applied by `Core`'s egress operations
+  through the `Authorizer` trait; Touch ID is `src-tauri/src/confidential.rs`):
+  every egress path (reveal, copy, drag, paste) must authorize before any
+  decrypt. Never add an egress path that reads the body first.
 - **DEK** — the single data-encryption key (AES-256-GCM), stored in the macOS
-  keychain (`keyring_dek.rs`). A new DEK is minted ONLY on `NoEntry`;
-  any other keychain error must abort startup, never re-key.
+  keychain through a `KeyProvider` (`src-tauri/src/keyring_dek.rs`). The
+  policy is core's (`keys.rs`): a new DEK is minted ONLY when the provider
+  reports no entry; any other error must abort startup, never re-key.
 - **Summon panel** — the ⌥Space launcher (`panel.html` window). A
-  non-activating NSPanel (`summon.rs`): it takes keyboard without stealing
+  non-activating NSPanel (`src-tauri/src/summon.rs`): it takes keyboard without stealing
   app focus; paste re-activates the remembered app and synthesizes ⌘V.
 - **Tray** — floating staging inbox (`tray.html` window, ⌥⇧Space) with two
   lanes: **Shelf** (curated drops) and **Clipboard** (rolling opt-in copy
@@ -30,7 +38,7 @@ Mac; nothing touches a server.
   to the board.
 - **Staged file** — tray-dropped bytes parked in app-data `staged/`
   (durable), swept on startup when unreferenced. Drag-out decrypts into
-  `$TMPDIR/quickboard-drag/`, also swept on startup.
+  `$TMPDIR/quickboard-drag/`, also swept on startup (`staging.rs`).
 
 ## Windows & sync
 
@@ -41,7 +49,7 @@ must go through the wrappers in `src/lib/ipc.ts`.
 
 ## Invariants worth defending in review
 
-1. Confidential bytes never leave Rust without `gate_confidential`.
+1. Confidential bytes never leave core without `gate_confidential`.
 2. The DEK is never overwritten outside first-run `NoEntry`.
 3. Plaintext never persists: clipboard history is encrypted, temp decrypts
    are swept, localStorage holds no secrets.

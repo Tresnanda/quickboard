@@ -1,5 +1,5 @@
+use crate::crypto::{decrypt, encrypt, DataKey};
 use std::path::{Path, PathBuf};
-use crate::crypto::{DataKey, encrypt, decrypt};
 
 pub fn write_blob(dir: &Path, key: DataKey, id: &str, plaintext: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -14,7 +14,9 @@ pub fn read_blob(dir: &Path, key: DataKey, id: &str) -> Result<Vec<u8>, String> 
 
 pub fn delete_blob(dir: &Path, id: &str) -> Result<(), String> {
     let p: PathBuf = dir.join(format!("{id}.bin"));
-    if p.exists() { std::fs::remove_file(p).map_err(|e| e.to_string())?; }
+    if p.exists() {
+        std::fs::remove_file(p).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 

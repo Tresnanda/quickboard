@@ -101,7 +101,8 @@ pnpm tauri dev
 pnpm tauri build
 ```
 
-The packaged application is written to `src-tauri/target/release/bundle`.
+The packaged application is written to `target/release/bundle` (the Cargo workspace's
+target directory at the repo root).
 
 ## Built with
 

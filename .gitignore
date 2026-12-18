@@ -13,7 +13,8 @@ release/
 *.key
 *.key.pub
 
-# Rust and Tauri
+# Rust and Tauri (workspace target dir at the repo root)
+/target/
 src-tauri/target/
 src-tauri/gen/schemas/
 
