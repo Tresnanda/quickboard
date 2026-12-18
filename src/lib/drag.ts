@@ -1,7 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { fileToTemp, getImageDataUrl, readImageAsDataUrl } from "./ipc";
+import { clipImage, clipToTemp, fileToTemp, getImageDataUrl, releaseDragFiles, trayFileToTemp, trayImage } from "./ipc";
+
+// Files dragged out are plaintext decrypts in core's drag temp folder; they
+// live only for the drag. Once it ends, give the drop target a moment to
+// finish copying, then have core delete them (its startup sweep catches any
+// that slip through).
+const RELEASE_DELAY_MS = 10_000;
+function releaseAfterDrag(paths: string[]): void {
+  if (!paths.length) return;
+  window.setTimeout(() => void releaseDragFiles(paths).catch(() => {}), RELEASE_DELAY_MS);
+}
 
 // A native drag (start_multi_drag) reports completion via a single "drag:end" event.
 // Only the window that started a drag has a pending finisher, so the broadcast is safe.
@@ -25,6 +35,7 @@ async function nativeDrag(files: string[], text: string | null, icon: string, or
     window.setTimeout(() => {
       _draggingOut = false;
     }, 120);
+    releaseAfterDrag(files);
     onEnd?.();
   };
   _pendingDragEnd = finish;
@@ -305,14 +316,15 @@ async function textDragPreview(label: string): Promise<string | null> {
 /** Drag several file items out at once (the "5 photos → Figma" case). */
 export async function dragFilesOut(itemIds: string[], onEnd?: () => void): Promise<void> {
   _draggingOut = true;
+  const paths: string[] = [];
   const finish = () => {
     window.setTimeout(() => {
       _draggingOut = false;
     }, 120);
+    releaseAfterDrag(paths);
     onEnd?.();
   };
   try {
-    const paths: string[] = [];
     for (const id of itemIds) {
       try {
         paths.push(await fileToTemp(id));
@@ -341,14 +353,32 @@ export async function dragPathsOut(paths: string[], onEnd?: () => void): Promise
   await nativeDrag(paths, null, icon, null, onEnd);
 }
 
-export async function dragPathOut(path: string, isImage: boolean, onEnd?: () => void): Promise<void> {
-  let icon: string | null = null;
-  if (isImage) {
-    const src = await readImageAsDataUrl(path).catch(() => null);
-    if (src) icon = await dragPreview(src);
-  }
+async function dragTempOut(path: string, previewSrc: string | null, onEnd?: () => void): Promise<void> {
+  let icon: string | null = previewSrc ? await dragPreview(previewSrc) : null;
   if (!icon) icon = await fileDragPreview(path.split(/[\\/]/).pop() || "file");
   await nativeDrag([path], null, icon ?? path, null, onEnd);
+}
+
+/** Drag a Shelf file out (decrypted to a temp file only for the drag). */
+export async function dragTrayFileOut(entryId: string, isImage: boolean, onEnd?: () => void): Promise<void> {
+  try {
+    const path = await trayFileToTemp(entryId);
+    const src = isImage ? await trayImage(entryId).catch(() => null) : null;
+    await dragTempOut(path, src, onEnd);
+  } catch {
+    onEnd?.();
+  }
+}
+
+/** Drag a Clipboard-lane image out (decrypted to a temp file only for the drag). */
+export async function dragClipOut(clipId: string, onEnd?: () => void): Promise<void> {
+  try {
+    const path = await clipToTemp(clipId);
+    const src = await clipImage(clipId).catch(() => null);
+    await dragTempOut(path, src, onEnd);
+  } catch {
+    onEnd?.();
+  }
 }
 
 /** Drag a text entry out as plain text (drop into a field / editor). */

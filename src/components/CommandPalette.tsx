@@ -3,7 +3,7 @@ import { useReducedMotion } from "framer-motion";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Search } from "lucide-react";
 import { useItems } from "../lib/items-store";
-import { getTextValue } from "../lib/ipc";
+import { copyItem as copyToPasteboard } from "../lib/ipc";
 import { useToast } from "./Toast";
 import { AUTH_FAIL_MESSAGE, authFailIcon, isAuthCancel } from "../lib/confidential-errors";
 import { getAppearance } from "../lib/appearance";
@@ -51,8 +51,8 @@ export function CommandPalette() {
     if (!it) return;
     if (it.kind === "Text") {
       try {
-        const v = await getTextValue(it.id);
-        await navigator.clipboard.writeText(v);
+        // Core writes it (gated); clipboard history skips its own writes.
+        await copyToPasteboard(it.id);
       } catch (err) {
         // A real unlock failure: keep the palette open so the user can retry,
         // and say why. A deliberate cancel falls through to the usual close.

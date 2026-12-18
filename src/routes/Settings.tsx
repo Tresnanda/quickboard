@@ -14,8 +14,7 @@ import { ProfileEditor } from "../components/ProfileEditor";
 import { Avatar } from "../components/Avatar";
 import { Select } from "../components/Select";
 import { clearImageCache } from "../lib/image-cache";
-import { addText, deleteItem, getAutostart, getTextValue, readTextFile, saveTextFile, setAutostart } from "../lib/ipc";
-import { isDuplicate, parseBackup, serializeBackup, type ExportedItem } from "../lib/backup";
+import { deleteItem, exportBackup as writeBackup, getAutostart, importBackup as readBackup, previewBackup, setAutostart } from "../lib/ipc";
 import { cn } from "../lib/utils";
 
 export function Settings() {
@@ -68,27 +67,14 @@ export function Settings() {
     if (!path) return; // user cancelled — stay silent
     setExportPhase("working");
     try {
-      const exported: ExportedItem[] = await Promise.all(
-        items.map(async (it) => {
-          let value: string | null = null;
-          if (it.kind === "Text" && !it.confidential) {
-            try {
-              value = await getTextValue(it.id);
-            } catch {
-              /* skip — this item exports as metadata only */
-            }
-          }
-          return { label: it.label, kind: it.kind, category: it.category, environment: it.environment, confidential: it.confidential, value, created_at: it.created_at };
-        }),
-      );
-      const included = exported.filter((e) => e.value !== null).length;
-      let appVersion: string | undefined;
+      let appVersion: string | null = null;
       try {
         appVersion = await getVersion();
       } catch {
         /* version is optional metadata */
       }
-      await saveTextFile(path, serializeBackup(exported, appVersion));
+      // core reads every value itself and writes the file atomically
+      const included = await writeBackup(path, appVersion);
       setExportedCount(included);
       setExportPhase("done");
       window.setTimeout(() => setExportPhase("idle"), 2600);
@@ -111,17 +97,16 @@ export function Settings() {
     const path = Array.isArray(selected) ? selected[0] : selected;
     if (!path) return; // user cancelled
 
-    let importable: ReturnType<typeof parseBackup>["items"];
+    let importable: number;
     let skipped: number;
     try {
-      const json = await readTextFile(path);
-      ({ items: importable, skipped } = parseBackup(json));
+      ({ importable, skipped } = await previewBackup(path));
     } catch (e) {
-      toast({ message: e instanceof Error ? e.message : "Couldn't read that backup file", tone: "rose" });
+      toast({ message: typeof e === "string" ? e : e instanceof Error ? e.message : "Couldn't read that backup file", tone: "rose" });
       return;
     }
 
-    if (importable.length === 0) {
+    if (importable === 0) {
       toast({
         message: skipped > 0 ? `Nothing to import — ${skipped} ${skipped === 1 ? "entry is a file or confidential item" : "entries are files or confidential items"}` : "This backup has no text items",
         tone: "rose",
@@ -131,31 +116,16 @@ export function Settings() {
 
     const ok = await confirm({
       title: "Import backup?",
-      message: `Import ${importable.length} text ${importable.length === 1 ? "item" : "items"}?${skipped > 0 ? ` ${skipped} ${skipped === 1 ? "entry" : "entries"} will be skipped (files and confidential items).` : ""}`,
+      message: `Import ${importable} text ${importable === 1 ? "item" : "items"}?${skipped > 0 ? ` ${skipped} ${skipped === 1 ? "entry" : "entries"} will be skipped (files and confidential items).` : ""}`,
       confirmLabel: "Import",
     });
     if (!ok) return;
 
     setImportPhase("working");
     try {
-      // De-dupe against the existing board and against rows already added in this
-      // batch (the export carries no ids, so we match on label+category+env+kind).
-      const seen = items.map((i) => ({ label: i.label, category: i.category, environment: i.environment, kind: i.kind }));
-      let imported = 0;
-      let duplicates = 0;
-      for (const row of importable) {
-        if (isDuplicate(row, seen)) {
-          duplicates += 1;
-          continue;
-        }
-        try {
-          await addText(row.label, row.category, row.environment, row.confidential, row.value);
-          seen.push({ label: row.label, category: row.category, environment: row.environment, kind: "Text" });
-          imported += 1;
-        } catch {
-          /* best-effort — a single failed row shouldn't abort the whole import */
-        }
-      }
+      // One core transaction; it skips rows matching an existing Item or an
+      // earlier row (label, Category, Environment, kind).
+      const { imported, duplicates } = await readBackup(path);
       await reload();
       setImportedCount(imported);
       setImportPhase("done");

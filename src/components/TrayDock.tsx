@@ -5,11 +5,11 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { Bookmark, Check, CheckCheck, ChevronDown, ClipboardList, CornerDownLeft, Download, FileText, FolderInput, Image as ImageIcon, Inbox, Layers, LayoutGrid, Link2, Lock, MoreHorizontal, Pencil, Plus, Search, StickyNote, Trash2, X, type LucideIcon } from "lucide-react";
 import { useItems } from "../lib/items-store";
-import { fileToTemp, getTextValue, persistStagedFile, readImageAsDataUrl, stageBlobFile } from "../lib/ipc";
+import { fileToTemp, getTextValue, trayFileToTemp, trayImage, trayPasteClip, trayPasteEntry, trayPasteItem } from "../lib/ipc";
 import { getCachedImageDataUrl } from "../lib/image-cache";
-import { dragMixedOut, dragOutItem, dragPathOut, dragPathsOut, dragTextOut, isDraggingOut } from "../lib/drag";
-import { addLane, addToTray, clearTray, committable, isTrayImageFile, labelForTrayFile, moveToLane, removeFromTray, removeLane, renameLane, restoreTray, useLanes, useTray, type TrayEntry } from "../lib/tray";
-import { clearClipsSince, clipPreview, filterClips, removeClip, restoreClips, suppressClipboardCapture, suppressImageCapture, useClipboard, type ClipEntry } from "../lib/clipboard";
+import { dragClipOut, dragMixedOut, dragOutItem, dragPathsOut, dragTextOut, dragTrayFileOut, isDraggingOut } from "../lib/drag";
+import { addClipToTray, addFileToTray, addLane, addTextToTray, clearTray, committable, isTrayImageFile, labelForTrayFile, moveToLane, removeFromTray, removeLane, renameLane, restoreTray, useLanes, useTray, type TrayEntry } from "../lib/tray";
+import { clearClipsSince, clipPreview, filterClips, removeClip, restoreClips, useClipThumb, useClipboard, type ClipEntry } from "../lib/clipboard";
 import { getAppearance } from "../lib/appearance";
 import { setSetting, useSettings } from "../lib/settings";
 import { relativeTime } from "./ItemCard";
@@ -172,8 +172,8 @@ export function TrayDock() {
       for (const f of files) {
         try {
           const mime = f.type || undefined;
-          const path = await stageBlobFile(await fileToDataUrl(f), f.name || "");
-          addToTray({ kind: "file", path, label: labelForTrayFile(f.name, mime), mime, lane: dropLane });
+          // core stores the bytes as an encrypted blob
+          await addFileToTray(await fileToDataUrl(f), f.name || "", labelForTrayFile(f.name, mime), dropLane);
           staged++;
         } catch {
           /* skip this one */
@@ -196,8 +196,7 @@ export function TrayDock() {
         const blob = await (await fetch(imgUrl)).blob(); // CSP is null; data: + same-origin/CORS hosts work
         const name = basenameFromUrl(imgUrl, "image");
         const mime = blob.type || undefined;
-        const path = await stageBlobFile(await fileToDataUrl(blob), name);
-        addToTray({ kind: "file", path, label: labelForTrayFile(name, mime), mime, lane: dropLane });
+        await addFileToTray(await fileToDataUrl(blob), name, labelForTrayFile(name, mime), dropLane);
         sfx.save();
         setMode("tray");
         setTab("shelf");
@@ -209,7 +208,7 @@ export function TrayDock() {
 
     const text = (dt.getData("text/plain") || "").trim();
     if (!text) return;
-    addToTray({ kind: "text", value: text, label: text.split("\n")[0].slice(0, 48) || "Note", isUrl: /^https?:\/\//i.test(text), lane: dropLane });
+    void addTextToTray({ value: text, label: text.split("\n")[0].slice(0, 48) || "Note", isUrl: /^https?:\/\//i.test(text), lane: dropLane });
     sfx.save();
     setMode("tray");
     setTab("shelf");
@@ -318,16 +317,16 @@ export function TrayDock() {
   };
   const confidentialOf = (e: TrayEntry) => !!itemFor(e)?.confidential;
 
-  // Paste a text-ish entry at the cursor. Confidential items unlock via Touch ID
-  // inside getTextValue (backend gate); files can't paste as text.
+  // Paste a text-ish entry at the cursor. Core writes the pasteboard (history
+  // skips it); Confidential items unlock via Touch ID there first. Files
+  // can't paste as text.
   async function paste(entry: TrayEntry) {
     if (busy || fileLikeOf(entry)) return;
     setBusy(true);
     sfx.paste();
     try {
-      const value = entry.kind === "text" ? entry.value ?? "" : await getTextValue(entry.itemId ?? "");
-      suppressClipboardCapture(value);
-      await invoke("tray_paste", { value });
+      if (entry.kind === "text") await trayPasteEntry(entry.id);
+      else await trayPasteItem(entry.itemId ?? "");
       setFlashId(entry.id);
       window.setTimeout(() => setFlashId((c) => (c === entry.id ? null : c)), 950);
     } catch {
@@ -347,8 +346,8 @@ export function TrayDock() {
       await dragOutItem(trigger.itemId ?? "", it ? contentType(it) === "image" : false);
       return;
     }
-    if (!multi && trigger.kind === "file" && trigger.path && isTrayImageFile(trigger)) {
-      await dragPathOut(trigger.path, true);
+    if (!multi && trigger.kind === "file" && isTrayImageFile(trigger)) {
+      await dragTrayFileOut(trigger.id, true);
       return;
     }
     // Never drag a secret out — exclude it and say so.
@@ -364,8 +363,12 @@ export function TrayDock() {
     const texts: string[] = [];
     let textLabel = "";
     for (const e of sel) {
-      if (e.kind === "file" && e.path) {
-        paths.push(e.path);
+      if (e.kind === "file") {
+        try {
+          paths.push(await trayFileToTemp(e.id));
+        } catch {
+          /* skip */
+        }
       } else if (e.kind === "item" && fileLikeOf(e)) {
         try {
           paths.push(await fileToTemp(e.itemId ?? ""));
@@ -441,18 +444,12 @@ export function TrayDock() {
 
   async function pasteClip(clip: ClipEntry) {
     if (busy) return;
-    if (clip.kind === "image" && !clip.path) return;
+    if (clip.kind === "image" && !clip.hasImage) return;
     setBusy(true);
     sfx.paste();
     try {
-      if (clip.kind === "image") {
-        suppressImageCapture();
-        await invoke("tray_paste_image", { path: clip.path });
-      } else {
-        const value = clip.value ?? "";
-        suppressClipboardCapture(value);
-        await invoke("tray_paste", { value });
-      }
+      // core writes it (history skips its own write); an image hides the tray
+      await trayPasteClip(clip.id);
       setFlashId(clip.id);
       window.setTimeout(() => setFlashId((c) => (c === clip.id ? null : c)), 950);
     } catch {
@@ -462,46 +459,32 @@ export function TrayDock() {
     }
   }
 
-  // A Clipboard-lane image lives in the ephemeral clip temp dir; copy it into the
-  // durable staged dir first so the Shelf entry doesn't outlive its bytes.
-  async function stagedImagePath(clip: ClipEntry): Promise<string | null> {
-    if (!clip.path) return null;
+  // Core copies the clip onto the Shelf (an image's bytes as a new encrypted
+  // blob), so the entry is independent of the Clipboard ring.
+  async function stagedClip(clip: ClipEntry, transient: boolean): Promise<string | null> {
     try {
-      return await persistStagedFile(clip.path, clip.label, clip.mime);
+      return await addClipToTray(clip.id, transient);
     } catch {
-      flashNotice("Couldn't stage image — its data expired");
+      if (clip.kind === "image") flashNotice("Couldn't stage image — its data expired");
       return null;
     }
   }
 
   async function stageClip(clip: ClipEntry) {
-    if (clip.kind === "image") {
-      const path = await stagedImagePath(clip);
-      if (!path) return;
-      addToTray({ kind: "file", path, mime: clip.mime, label: clip.label });
-    } else {
-      addToTray({ kind: "text", value: clip.value ?? "", label: clip.label, isUrl: clip.isUrl });
-    }
+    if (!(await stagedClip(clip, false))) return;
     sfx.move();
     flashNotice("Staged in Shelf");
   }
 
   async function saveClip(clip: ClipEntry) {
-    let id: string | null;
-    if (clip.kind === "image") {
-      const path = await stagedImagePath(clip);
-      if (!path) return;
-      id = addToTray({ kind: "file", path, mime: clip.mime, label: clip.label, transient: true });
-    } else {
-      id = addToTray({ kind: "text", value: clip.value ?? "", label: clip.label, isUrl: clip.isUrl, transient: true });
-    }
+    const id = await stagedClip(clip, true);
     if (!id) return;
     sfx.save();
     void invoke("open_commit", { ids: [id], category: "" });
   }
 
-  function clearClipRange(seconds?: number) {
-    const removed = clearClipsSince(seconds === undefined ? undefined : Math.floor(Date.now() / 1000) - seconds);
+  async function clearClipRange(seconds?: number) {
+    const removed = await clearClipsSince(seconds === undefined ? undefined : Math.floor(Date.now() / 1000) - seconds);
     if (!removed.length) return;
     flashNotice(`${removed.length} clip${removed.length === 1 ? "" : "s"} cleared`, {
       actionLabel: "Undo",
@@ -872,12 +855,12 @@ function TrayRow({
   useEffect(() => {
     let on = true;
     setThumb(null);
-    if (isFileImage && entry.path) void readImageAsDataUrl(entry.path).then((d) => on && setThumb(d)).catch(() => {});
+    if (isFileImage) void trayImage(entry.id).then((d) => on && setThumb(d)).catch(() => {});
     else if (isItemImage && item) void getCachedImageDataUrl(item.id).then((d) => on && setThumb(d)).catch(() => {});
     return () => {
       on = false;
     };
-  }, [entry.path, entry.kind, isFileImage, isItemImage, item?.id]);
+  }, [entry.id, entry.kind, isFileImage, isItemImage, item?.id]);
 
   let Icon = entry.isUrl ? Link2 : StickyNote;
   let tintColor = TINTS.violet.tileInk;
@@ -1522,7 +1505,8 @@ function ClipRow({
   onRemove: () => void;
 }) {
   const Icon = clip.kind === "image" ? ImageIcon : clip.isUrl ? Link2 : StickyNote;
-  const canDrag = clip.kind === "text" || (clip.kind === "image" && !!clip.path);
+  const canDrag = clip.kind === "text" || (clip.kind === "image" && !!clip.hasImage);
+  const thumb = useClipThumb(clip);
   const preview = clipPreview(clip);
   const source = clip.sourceApp?.trim();
   return (
@@ -1538,7 +1522,7 @@ function ClipRow({
         canDrag
           ? (ev) => {
               ev.preventDefault();
-              if (clip.kind === "image" && clip.path) void dragPathOut(clip.path, true);
+              if (clip.kind === "image") void dragClipOut(clip.id);
               else void dragTextOut(clip.value ?? "", clip.label);
             }
           : undefined
@@ -1550,7 +1534,7 @@ function ClipRow({
         {flash && <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: [0, 1, 0], scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.9 }} className="pointer-events-none absolute inset-0 rounded-[11px] bg-[#5fae84]/14 ring-1 ring-inset ring-[#5fae84]/45" />}
       </AnimatePresence>
       <span className="relative z-10 grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[7px] ring-1 ring-inset ring-black/[0.04]" style={{ color: TINTS.sky.tileInk }}>
-        {clip.kind === "image" && clip.thumb ? <img src={clip.thumb} alt="" draggable={false} className="h-full w-full object-cover" /> : <Icon size={16} strokeWidth={1.9} />}
+        {clip.kind === "image" && thumb ? <img src={thumb} alt="" draggable={false} className="h-full w-full object-cover" /> : <Icon size={16} strokeWidth={1.9} />}
       </span>
       <span className="relative z-10 min-w-0 flex-1">
         <span className="block truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--ink)]">{clip.label}</span>

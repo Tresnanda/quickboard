@@ -243,72 +243,36 @@ fn read_image_rejects_non_images() {
 }
 
 #[test]
-fn categories_and_environments_follow_live_items() {
-    let env = Env::new();
-    let core = env.open();
-    let a = core
-        .add_text_item("a", "Bills", "Personal", false, "1")
-        .unwrap();
-    core.add_text_item("b", "Bills", "Work", false, "2")
-        .unwrap();
-    let c = core
-        .add_text_item("c", "Trips", "Work", false, "3")
-        .unwrap();
-    assert_eq!(core.list_categories().unwrap(), ["Bills", "Trips"]);
-    assert_eq!(core.list_environments().unwrap(), ["Personal", "Work"]);
-
-    core.rename_category("Bills", "Invoices", Some("Work"))
-        .unwrap();
-    assert_eq!(
-        core.list_categories().unwrap(),
-        ["Bills", "Invoices", "Trips"]
-    );
-    core.delete_category("Trips", None).unwrap();
-    assert_eq!(
-        core.list_categories().unwrap(),
-        ["Bills", "Invoices", "Uncategorized"]
-    );
-    core.delete_item(&c).unwrap();
-    assert_eq!(core.list_categories().unwrap(), ["Bills", "Invoices"]);
-
-    core.rename_environment("Work", "Job").unwrap();
-    assert_eq!(core.list_environments().unwrap(), ["Job", "Personal"]);
-    core.delete_environment("Personal", "Job").unwrap();
-    assert_eq!(core.list_environments().unwrap(), ["Job"]);
-    core.set_environment(&a, "Home").unwrap();
-    assert_eq!(core.list_environments().unwrap(), ["Home", "Job"]);
-}
-
-#[test]
-fn staging_writes_land_in_their_folders_and_sweeps_reclaim_them() {
+fn drag_out_temp_files_live_only_until_released() {
     let env = Env::new();
     let core = env.open();
     let root = env.root.path();
-    let staged = core
-        .stage_blob_file(&crate::files::to_data_url("image/png", b"P"), "shot")
+    let drag = root.join("tmp").join("quickboard-drag");
+    let src = env.source_file("My File (1).pdf", b"%PDF");
+    let id = core
+        .add_file_item("Doc", "Work", "Personal", false, &src)
         .unwrap();
-    assert!(staged.starts_with(&*root.join("data").join("staged").to_string_lossy()));
-    assert!(staged.ends_with("shot.png"));
-
-    let persisted = core
-        .persist_staged_file(&staged, "copy", Some("image/jpeg"))
-        .unwrap();
-    assert!(persisted.ends_with("copy.jpg"));
-
-    let note = core.stage_text_file("Hello", "world").unwrap();
+    let p = core.file_to_temp(&id, &FakeAuth::allow()).unwrap();
     assert_eq!(
-        Path::new(&note),
-        root.join("tmp").join("quickboard-drag").join("Hello.txt")
+        Path::new(&p),
+        drag.join("My File (1).pdf"),
+        "the real filename"
     );
+    let note = core.stage_text_file("Hello", "world").unwrap();
+    assert_eq!(Path::new(&note), drag.join("Hello.txt"));
     let icon = core
         .write_drag_icon(&crate::files::to_data_url("image/png", b"I"))
         .unwrap();
     assert!(icon.ends_with("drag-icon.png"));
-    let clip = core.write_clip_capture(b"PNG").unwrap();
-    assert!(clip.starts_with(&*root.join("tmp").join("quickboard-clip").to_string_lossy()));
-    assert!(clip.ends_with("clip.png"));
 
-    // Everything was just written, so the mtime grace spares it all.
-    assert_eq!(core.sweep_staged_files(vec![]), 0);
-    assert_eq!(core.sweep_temp_files(vec![]), 0);
+    let outside = env.source_file("keep.txt", b"x");
+    assert_eq!(
+        core.release_drag_files(&[p.clone(), note.clone(), outside.clone()]),
+        2
+    );
+    assert!(!Path::new(&p).exists() && !Path::new(&note).exists());
+    assert!(
+        Path::new(&outside).exists(),
+        "only drag-folder files are released"
+    );
 }

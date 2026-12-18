@@ -16,23 +16,27 @@ import { MintFlightProvider } from "./components/MintFlight";
 import { ShaderBakerProvider } from "./components/ShaderBaker";
 import { ConfirmProvider } from "./components/ConfirmDialog";
 import { installInputAssistOff } from "./lib/input-assist";
+import { boot } from "./lib/boot";
 
 installInputAssistOff();
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <ItemsProvider>
-      <ToastProvider>
-        <ConfettiProvider>
-          <MintFlightProvider>
-            <ShaderBakerProvider>
-              <ConfirmProvider>
-                <RouterProvider router={router} />
-              </ConfirmProvider>
-            </ShaderBakerProvider>
-          </MintFlightProvider>
-        </ConfettiProvider>
-      </ToastProvider>
-    </ItemsProvider>
-  </React.StrictMode>,
+// Render once core-owned state is loaded (main: after the one-time import).
+void boot("main").finally(() =>
+  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+    <React.StrictMode>
+      <ItemsProvider>
+        <ToastProvider>
+          <ConfettiProvider>
+            <MintFlightProvider>
+              <ShaderBakerProvider>
+                <ConfirmProvider>
+                  <RouterProvider router={router} />
+                </ConfirmProvider>
+              </ShaderBakerProvider>
+            </MintFlightProvider>
+          </ConfettiProvider>
+        </ToastProvider>
+      </ItemsProvider>
+    </React.StrictMode>,
+  ),
 );

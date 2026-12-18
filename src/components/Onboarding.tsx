@@ -7,8 +7,8 @@ import { useConfetti } from "./Confetti";
 import { addText, getAutostart, setAutostart } from "../lib/ipc";
 import { setSetting, useSettings } from "../lib/settings";
 import { useItems } from "../lib/items-store";
+import { flagsStore, setFlag } from "../lib/flags";
 
-const FLAG = "qb_onboarded_v1";
 const BEATS = 6;
 
 // custom curves (emil: built-ins are too weak)
@@ -128,7 +128,8 @@ export function Onboarding() {
   const { reload } = useItems();
 
   useEffect(() => {
-    if (!localStorage.getItem(FLAG)) setShow(true);
+    // Flags are loaded before the first render (lib/boot.ts).
+    if (!flagsStore.get().onboarded) setShow(true);
     const replay = () => {
       setBeat([0, 1]);
       setSaved({ name: "", value: "" });
@@ -140,7 +141,7 @@ export function Onboarding() {
 
   const go = useCallback((d: number) => setBeat(([b]) => [Math.max(0, Math.min(BEATS - 1, b + d)), d]), []);
   const finish = useCallback(() => {
-    localStorage.setItem(FLAG, "1");
+    setFlag("onboarded");
     setShow(false);
   }, []);
 

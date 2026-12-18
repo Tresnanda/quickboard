@@ -11,6 +11,15 @@ pub(crate) const ATOMIC_WRITE_MID: &str = "atomic_write.mid";
 pub(crate) const MIGRATE_AFTER_FILES: &str = "migrate.after_files";
 pub(crate) const MIGRATE_BEFORE_COMMIT: &str = "migrate.before_commit";
 pub(crate) const MIGRATE_AFTER_COMMIT: &str = "migrate.after_commit";
+pub(crate) const MIGRATE3_AFTER_FILES: &str = "migrate3.after_files";
+pub(crate) const MIGRATE3_BEFORE_COMMIT: &str = "migrate3.before_commit";
+pub(crate) const MIGRATE3_AFTER_COMMIT: &str = "migrate3.after_commit";
+/// Inside a taxonomy transaction, after its first change.
+pub(crate) const TAXONOMY_MID: &str = "taxonomy.mid";
+/// Inside a Tray commit, after the first Item is inserted.
+pub(crate) const TRAY_COMMIT_MID: &str = "tray_commit.mid";
+/// Inside the legacy import, before it commits.
+pub(crate) const IMPORT_MID: &str = "import.mid";
 
 const CRASH: &str = "simulated crash at ";
 

@@ -101,13 +101,15 @@ pub enum Capture {
     ImagePng(Vec<u8>),
 }
 
-/// The system clipboard. Not yet routed through core (M1a only defines it).
-///
-/// Watching is polling: compare [`Pasteboard::change_count`] with the last
-/// seen value, check [`Pasteboard::offered_types`] for concealed types, then
-/// [`Pasteboard::read`].
+/// The system clipboard. Core drives it: [`crate::Core::poll_clipboard`]
+/// watches (compare [`Pasteboard::change_count`] with the last seen value,
+/// check [`Pasteboard::offered_types`] for concealed types, then
+/// [`Pasteboard::read`]), and every write Quickboard makes goes through
+/// `Core::write_*_to_pasteboard`, which remembers the returned change number
+/// so the watcher skips it.
 pub trait Pasteboard {
-    /// Replace the contents with `text`; returns the resulting change number.
+    /// Replace the contents with `text`; returns the change number the
+    /// pasteboard has once the write is complete.
     fn write_text(&self, text: &str) -> Result<ChangeCount, PasteboardError>;
     /// Replace the contents with an encoded image; returns the change number.
     fn write_image(&self, bytes: &[u8]) -> Result<ChangeCount, PasteboardError>;

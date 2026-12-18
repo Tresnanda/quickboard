@@ -3,9 +3,9 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, Trash2, X } from "lucide-react";
 import { useItems } from "../lib/items-store";
-import { addEnvironment, removeEnvironment } from "../lib/environments";
-import { clearAppearance, getAppearance, setAppearance } from "../lib/appearance";
-import { deleteEnvironmentItems, renameEnvironmentItems } from "../lib/ipc";
+import { getEnvironmentAppearance, setEnvironmentAppearance } from "../lib/appearance";
+import { createEnvironment, deleteEnvironment, renameEnvironment } from "../lib/ipc";
+import { environmentId, taxonomyStore } from "../lib/taxonomy";
 import { coverColors, coverGradient } from "../lib/cover";
 // lazy so three.js stays out of app startup — loads on first modal open
 const ShaderHeader = lazy(() => import("./ShaderHeader"));
@@ -32,7 +32,7 @@ export function NewEnvironmentModal({ open, edit, onClose }: { open: boolean; ed
   useEffect(() => {
     if (!open) return;
     if (edit) {
-      const a = getAppearance(`env:${edit}`);
+      const a = getEnvironmentAppearance(edit);
       setName(edit);
       setIcon((a.icon as IconName) ?? "briefcase");
       setTint((a.tint as TintName) ?? "violet");
@@ -54,23 +54,26 @@ export function NewEnvironmentModal({ open, edit, onClose }: { open: boolean; ed
     setBusy(true);
     try {
       if (editing && edit) {
-        if (trimmed !== edit) {
-          await renameEnvironmentItems(edit, trimmed); // move items old -> new
-          removeEnvironment(edit);
-          addEnvironment(trimmed);
-          clearAppearance(`env:${edit}`);
+        const id = environmentId(edit);
+        if (id && trimmed !== edit) {
+          // One row renamed in core: its items, folders and look stay with it.
+          await renameEnvironment(id, trimmed);
+          await taxonomyStore.load();
           if (activeEnvironment === edit) setActiveEnvironment(trimmed);
         }
-        setAppearance(`env:${trimmed}`, { icon, tint });
+        setEnvironmentAppearance(trimmed, { icon, tint });
         await reload();
         toast({ message: `“${trimmed}” updated`, icon: <Check size={14} strokeWidth={2.6} />, tone: "green" });
       } else {
-        addEnvironment(trimmed);
-        setAppearance(`env:${trimmed}`, { icon, tint });
+        await createEnvironment(trimmed);
+        await taxonomyStore.load();
+        setEnvironmentAppearance(trimmed, { icon, tint });
         setActiveEnvironment(trimmed);
         toast({ message: `“${trimmed}” environment created`, icon: <Check size={14} strokeWidth={2.6} />, tone: "green" });
       }
       onClose();
+    } catch (err) {
+      toast({ message: err instanceof Error ? err.message : String(err), tone: "rose" });
     } finally {
       setBusy(false);
     }
@@ -85,9 +88,9 @@ export function NewEnvironmentModal({ open, edit, onClose }: { open: boolean; ed
     if (!(await confirm({ title: `Delete “${edit}”?`, message: msg, confirmLabel: "Delete", tone: "danger" }))) return;
     setBusy(true);
     try {
-      await deleteEnvironmentItems(edit, target);
-      removeEnvironment(edit);
-      clearAppearance(`env:${edit}`);
+      // One transaction in core: items and folders move, the look goes.
+      const id = environmentId(edit);
+      if (id) await deleteEnvironment(id, target);
       if (activeEnvironment === edit) setActiveEnvironment(null);
       await reload();
       toast({ message: `“${edit}” deleted`, icon: <Trash2 size={14} strokeWidth={2.2} />, tone: "rose" });

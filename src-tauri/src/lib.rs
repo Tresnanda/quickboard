@@ -10,6 +10,9 @@ pub mod keyring_dek;
 // IPC commands: thin wrappers over `quickboard_core::Core`.
 pub mod commands;
 
+// The macOS `Pasteboard` core writes through, and the clipboard-history poll.
+mod pasteboard;
+
 // Phase 1 "Summon anywhere": macOS focus capture/restore for the panel.
 pub mod summon;
 
@@ -93,8 +96,21 @@ pub fn run() {
                 }
             };
 
+            // Forward core's change events to every window as `core:<name>`
+            // (core:items, core:taxonomy, core:appearance, core:clips,
+            // core:tray, core:settings). They replace the webviews' own
+            // broadcasts: each window refetches what it shows.
+            {
+                use tauri::Emitter;
+                let handle = app.handle().clone();
+                core.subscribe(move |change| {
+                    let _ = handle.emit(&format!("core:{}", change.name()), change);
+                });
+            }
+
             // Register the core as managed state; commands share it via the Arc.
-            app.manage(std::sync::Arc::new(core));
+            let core = std::sync::Arc::new(core);
+            app.manage(core.clone());
 
             // Global hotkey: ⌥Space summons the quick-find panel over any app.
             #[cfg(desktop)]
@@ -116,8 +132,9 @@ pub fn run() {
                 crate::summon::make_float_panel(&tray);
             }
 
-            // Background clipboard-history watcher (idle until the opt-in setting turns it on).
-            crate::commands::start_clipboard_watch(app.handle().clone());
+            // Background clipboard-history watcher (idle until the opt-in setting
+            // turns it on); capture, dedupe and self-write skipping are core's.
+            crate::pasteboard::start_clipboard_watch(app.handle().clone(), core.clone());
 
             // Inset the traffic lights so they sit roomily in the sidebar card, and
             // keep them there across resizes (macOS re-lays them out otherwise).
@@ -247,51 +264,88 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            // Plan 2, Task 7: core IPC commands wired to the encrypted store.
+            // Items
             commands::list_items,
             commands::add_text_item,
-            commands::get_text_value,
-            // Plan 2, Task 3: file/CRUD/category IPC commands.
+            commands::add_file_item,
+            commands::update_item,
             commands::set_pinned,
             commands::delete_item,
-            commands::list_categories,
-            commands::clip_history_save,
-            commands::clip_history_load,
-            commands::add_file_item,
-            commands::file_to_temp,
-            commands::get_image_data_url,
-            commands::list_environments,
             commands::set_environment,
-            commands::update_item,
+            commands::get_text_value,
+            commands::get_image_data_url,
+            commands::copy_item,
+            commands::file_to_temp,
             commands::read_image_as_data_url,
-            commands::rename_category,
-            commands::delete_category,
+            // Environments, Categories, appearance
+            commands::list_environments,
+            commands::list_categories,
+            commands::create_environment,
             commands::rename_environment,
             commands::delete_environment,
-            commands::summon_paste,
-            commands::summon_paste_image,
+            commands::rename_categories,
+            commands::delete_categories,
+            commands::list_appearance,
+            commands::set_appearance,
+            commands::set_cover,
+            commands::get_cover,
+            // Settings, profile, flags, one-time localStorage import
+            commands::get_settings,
+            commands::update_settings,
+            commands::get_profile,
+            commands::update_profile,
+            commands::get_flags,
+            commands::update_flags,
+            commands::import_legacy,
+            // Clipboard history
+            commands::list_clips,
+            commands::remove_clips,
+            commands::clear_clips,
+            commands::restore_clips,
+            commands::clip_thumbnail,
+            commands::clip_image,
+            commands::clip_to_temp,
+            commands::copy_clip,
+            // Tray
+            commands::tray_entries,
+            commands::tray_lanes,
+            commands::tray_add_item,
+            commands::tray_add_text,
+            commands::tray_add_data_url,
+            commands::tray_add_clip,
+            commands::tray_remove,
+            commands::tray_clear,
+            commands::tray_restore,
+            commands::tray_move,
+            commands::tray_add_lane,
+            commands::tray_rename_lane,
+            commands::tray_remove_lane,
+            commands::tray_discard,
+            commands::tray_commit,
+            commands::tray_image,
+            commands::tray_file_to_temp,
+            commands::release_drag_files,
+            // Backup
+            commands::export_backup,
+            commands::preview_backup,
+            commands::import_backup,
+            // Windows, paste-at-cursor, drag-out, system
+            commands::summon_paste_item,
+            commands::summon_paste_clip,
             commands::summon_hide,
+            commands::tray_paste_entry,
+            commands::tray_paste_item,
+            commands::tray_paste_clip,
             commands::set_autostart,
             commands::get_autostart,
             commands::write_drag_icon,
             commands::stage_text_file,
-            commands::stage_blob_file,
-            commands::persist_staged_file,
-            commands::existing_paths,
-            commands::sweep_staged_files,
-            commands::sweep_temp_files,
             commands::start_multi_drag,
-            commands::set_clipboard_watch,
             commands::show_tray,
             commands::open_commit,
             commands::hide_tray,
-            commands::tray_paste,
-            commands::tray_paste_image,
-            commands::summon_paste_image_path,
             commands::accessibility_trusted,
             commands::open_accessibility_settings,
-            commands::save_text_file,
-            commands::read_text_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

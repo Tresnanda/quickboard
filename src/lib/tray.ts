@@ -1,9 +1,25 @@
-// The "tray" — a temporary staging shelf you fill from the ⌥Space panel. Holds
-// references to board items (collected to paste one-by-one) and captured text
-// (staged before committing to the board). Client-side, reactive, shared across
-// windows via localStorage (same origin).
+// The "tray" — a staging shelf you fill from the ⌥Space panel, by dropping, or
+// from the Clipboard lane. Holds references to board items, captured text and
+// dropped files. Core owns it (encrypted; files are encrypted blobs) and every
+// window renders this cache of it, refreshed by core's `tray` event.
 
-import { useSyncExternalStore } from "react";
+import { coreStore } from "./core-store";
+import {
+  trayAddClip,
+  trayAddDataUrl,
+  trayAddItem,
+  trayAddLane,
+  trayAddText,
+  trayClear,
+  trayDiscard,
+  trayEntries,
+  trayLanes,
+  trayMove,
+  trayRemove,
+  trayRemoveLane,
+  trayRenameLane,
+  trayRestore,
+} from "./ipc";
 
 export type TrayEntry = {
   id: string;
@@ -11,7 +27,7 @@ export type TrayEntry = {
   label: string;
   itemId?: string; // kind "item" — board item reference (value fetched on paste)
   value?: string; // kind "text" — captured content
-  path?: string; // kind "file" — a dropped file staged temporarily
+  filename?: string; // kind "file" — the staged file's name
   mime?: string; // kind "file" — dropped blob type when the OS/browser provides it
   isUrl?: boolean;
   lane?: string; // ad-hoc tray group (a "lane"); undefined = Unsorted
@@ -26,8 +42,8 @@ export function committable(entries: TrayEntry[]): TrayEntry[] {
 const IMG_RE = /\.(png|jpe?g|gif|webp|svg|bmp|tiff?|heic|heif|avif)$/i;
 const FILE_EXT_RE = /\.[a-z0-9]{1,6}$/i;
 
-export function isTrayImageFile(entry: Pick<TrayEntry, "kind" | "label" | "path" | "mime">): boolean {
-  return entry.kind === "file" && (!!entry.mime?.startsWith("image/") || IMG_RE.test(entry.path ?? "") || IMG_RE.test(entry.label));
+export function isTrayImageFile(entry: Pick<TrayEntry, "kind" | "label" | "filename" | "mime">): boolean {
+  return entry.kind === "file" && (!!entry.mime?.startsWith("image/") || IMG_RE.test(entry.filename ?? "") || IMG_RE.test(entry.label));
 }
 
 export function labelForTrayFile(name: string | undefined, mime?: string): string {
@@ -38,176 +54,122 @@ export function labelForTrayFile(name: string | undefined, mime?: string): strin
   return raw;
 }
 
-const KEY = "qb_tray_v1";
+export const trayStore = coreStore<TrayEntry[]>(
+  [],
+  async () =>
+    (await trayEntries()).map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      label: e.label,
+      itemId: e.itemId ?? undefined,
+      value: e.value ?? undefined,
+      filename: e.filename ?? undefined,
+      mime: e.mime ?? undefined,
+      isUrl: e.isUrl,
+      lane: e.lane ?? undefined,
+      transient: e.transient || undefined,
+    })),
+  ["tray"],
+);
 
-let cache: TrayEntry[] | null = null;
-const listeners = new Set<() => void>();
+export const lanesStore = coreStore<string[]>([], trayLanes, ["tray"]);
 
-function read(): TrayEntry[] {
-  if (cache) return cache;
-  let value: TrayEntry[] = [];
-  try {
-    const parsed = JSON.parse(localStorage.getItem(KEY) || "[]");
-    if (Array.isArray(parsed)) value = parsed;
-  } catch {
-    /* defaults */
-  }
-  cache = value;
-  return value;
-}
-
-function write(next: TrayEntry[]): void {
-  cache = next;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(next));
-  } catch {
-    /* ignore */
-  }
-  listeners.forEach((l) => l());
-}
-
-function uid(): string {
-  return Math.random().toString(36).slice(2) + Date.now().toString(36);
-}
+const reloadAll = () => {
+  void trayStore.load();
+  void lanesStore.load();
+};
 
 export function getTray(): TrayEntry[] {
-  return read();
+  return trayStore.get();
 }
 
-export function addToTray(entry: Omit<TrayEntry, "id">): string | null {
-  const cur = read();
-  // don't stage the same board item twice
-  if (entry.kind === "item" && cur.some((e) => e.itemId === entry.itemId)) return null;
-  const id = uid();
-  write([...cur, { ...entry, id }]);
-  return id;
+export function useTray(): TrayEntry[] {
+  return trayStore.use();
+}
+
+export function getLanes(): string[] {
+  return lanesStore.get();
+}
+
+export function useLanes(): string[] {
+  return lanesStore.use();
+}
+
+/** Stage a board item (`null` if it is already staged). */
+export function addItemToTray(itemId: string, label: string): Promise<string | null> {
+  return trayAddItem(itemId, label);
+}
+
+/** Stage text (`lane` undefined = Unsorted). */
+export function addTextToTray(text: { label: string; value: string; isUrl?: boolean; lane?: string; transient?: boolean }): Promise<string> {
+  return trayAddText(text.label, text.value, !!text.isUrl, text.lane ?? null, !!text.transient);
+}
+
+/** Stage dropped bytes (a data: URL) as an encrypted file. */
+export function addFileToTray(dataUrl: string, name: string, label: string, lane?: string): Promise<string> {
+  return trayAddDataUrl(dataUrl, name, label, lane ?? null);
+}
+
+/** Stage a Clipboard-lane clip on the Shelf (an image's bytes are copied). */
+export function addClipToTray(clipId: string, transient = false): Promise<string> {
+  return trayAddClip(clipId, null, transient);
 }
 
 export function removeFromTray(id: string): void {
-  write(read().filter((e) => e.id !== id));
+  trayStore.set(trayStore.get().filter((e) => e.id !== id));
+  void trayRemove([id]).catch(reloadAll);
 }
 
-/**
- * Drop file entries whose staged bytes are gone — a `kind:"file"` entry with a
- * `path` that isn't in `alivePaths`. Their bytes are unrecoverable (the OS reaped
- * the file), so the entry is dead weight: it can't preview, paste, save, or drag.
- * Returns how many were pruned. Text and board-item entries are never touched.
- */
-export function pruneDeadFiles(alivePaths: Set<string>): number {
-  const cur = read();
-  const next = cur.filter((e) => !(e.kind === "file" && !!e.path && !alivePaths.has(e.path)));
-  if (next.length !== cur.length) write(next);
-  return cur.length - next.length;
+/** Drop transient (commit-only) entries for good. */
+export function discardTransient(ids: string[]): void {
+  if (!ids.length) return;
+  void trayDiscard(ids).catch(reloadAll);
 }
 
 export function clearTray(): void {
-  write([]);
-  writeLanes([]); // empty tray → drop the (now pointless) lane structure too
+  trayStore.set([]);
+  lanesStore.set([]); // empty tray → drop the (now pointless) lane structure too
+  void trayClear().catch(reloadAll);
 }
 
+/** Undo: bring a previous snapshot of entries (and lanes) back. */
 export function restoreTray(entries: TrayEntry[], laneNames?: string[]): void {
-  write(entries);
-  if (laneNames) writeLanes(laneNames);
+  trayStore.set(entries);
+  if (laneNames) lanesStore.set(laneNames);
+  void trayRestore(
+    entries.map((e) => e.id),
+    laneNames ?? null,
+    entries.map((e) => [e.id, e.lane ?? null]),
+  ).catch(reloadAll);
 }
 
 /** Move a set of entries into a lane (undefined = back to Unsorted). */
 export function moveToLane(ids: Iterable<string>, lane: string | undefined): void {
   const idSet = ids instanceof Set ? ids : new Set(ids);
-  write(read().map((e) => (idSet.has(e.id) ? { ...e, lane } : e)));
-}
-
-// --- Lanes: ad-hoc, ordered group names the user creates to sort the shelf. Kept
-// separately from entries so a freshly-created (still empty) lane persists. Lanes
-// are tray-only and temporary — nothing here touches the board. ---
-
-const LANES_KEY = "qb_tray_lanes_v1";
-let lanesCache: string[] | null = null;
-const lanesListeners = new Set<() => void>();
-
-function readLanes(): string[] {
-  if (lanesCache) return lanesCache;
-  let value: string[] = [];
-  try {
-    const parsed = JSON.parse(localStorage.getItem(LANES_KEY) || "[]");
-    if (Array.isArray(parsed)) value = parsed.filter((l): l is string => typeof l === "string");
-  } catch {
-    /* defaults */
-  }
-  lanesCache = value;
-  return value;
-}
-
-function writeLanes(next: string[]): void {
-  lanesCache = next;
-  try {
-    localStorage.setItem(LANES_KEY, JSON.stringify(next));
-  } catch {
-    /* ignore */
-  }
-  lanesListeners.forEach((l) => l());
-}
-
-export function getLanes(): string[] {
-  return readLanes();
+  trayStore.set(trayStore.get().map((e) => (idSet.has(e.id) ? { ...e, lane } : e)));
+  void trayMove([...idSet], lane ?? null).catch(reloadAll);
 }
 
 export function addLane(name: string): void {
   const n = name.trim();
   if (!n) return;
-  const cur = readLanes();
-  if (cur.includes(n)) return;
-  writeLanes([...cur, n]);
+  if (!getLanes().includes(n)) lanesStore.set([...getLanes(), n]);
+  void trayAddLane(n).catch(reloadAll);
 }
 
 export function renameLane(oldName: string, newName: string): void {
   const nn = newName.trim();
   if (!nn || nn === oldName) return;
-  const cur = readLanes();
+  const cur = getLanes();
   // merge if the target name already exists, otherwise rename in place
-  writeLanes(cur.includes(nn) ? cur.filter((l) => l !== oldName) : cur.map((l) => (l === oldName ? nn : l)));
-  write(read().map((e) => (e.lane === oldName ? { ...e, lane: nn } : e)));
+  lanesStore.set(cur.includes(nn) ? cur.filter((l) => l !== oldName) : cur.map((l) => (l === oldName ? nn : l)));
+  trayStore.set(trayStore.get().map((e) => (e.lane === oldName ? { ...e, lane: nn } : e)));
+  void trayRenameLane(oldName, nn).catch(reloadAll);
 }
 
 export function removeLane(name: string): void {
-  writeLanes(readLanes().filter((l) => l !== name));
+  lanesStore.set(getLanes().filter((l) => l !== name));
   // its items fall back to Unsorted — never deleted
-  write(read().map((e) => (e.lane === name ? { ...e, lane: undefined } : e)));
-}
-
-function subscribeLanes(cb: () => void): () => void {
-  lanesListeners.add(cb);
-  return () => {
-    lanesListeners.delete(cb);
-  };
-}
-
-export function useLanes(): string[] {
-  return useSyncExternalStore(subscribeLanes, getLanes, getLanes);
-}
-
-function subscribe(cb: () => void): () => void {
-  listeners.add(cb);
-  return () => {
-    listeners.delete(cb);
-  };
-}
-
-export function useTray(): TrayEntry[] {
-  return useSyncExternalStore(subscribe, getTray, getTray);
-}
-
-// Cross-window sync: the summon panel and the tray are separate webviews. A write
-// in one fires `storage` in the others (same origin) — invalidate + re-render so the
-// tray updates live instead of only on reload.
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (e) => {
-    if (e.key === KEY || e.key === null) {
-      cache = null;
-      listeners.forEach((l) => l());
-    }
-    if (e.key === LANES_KEY || e.key === null) {
-      lanesCache = null;
-      lanesListeners.forEach((l) => l());
-    }
-  });
+  trayStore.set(trayStore.get().map((e) => (e.lane === name ? { ...e, lane: undefined } : e)));
+  void trayRemoveLane(name).catch(reloadAll);
 }

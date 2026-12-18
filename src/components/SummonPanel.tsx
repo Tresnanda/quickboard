@@ -5,11 +5,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Check, ChevronLeft, ClipboardList, CornerDownLeft, Download, Image as ImageIcon, Link2, Plus, Search, StickyNote } from "lucide-react";
 import { useItems } from "../lib/items-store";
-import { addFile, addText, getTextValue, summonPasteImage, summonPasteImagePath } from "../lib/ipc";
+import { addFile, addText, copyClip, copyItem, summonPasteClip, summonPasteItem } from "../lib/ipc";
 import { getCachedImageDataUrl } from "../lib/image-cache";
-import { addToTray } from "../lib/tray";
+import { addClipToTray, addItemToTray, addTextToTray } from "../lib/tray";
 import { AUTH_FAIL_MESSAGE, isAuthCancel } from "../lib/confidential-errors";
-import { clipPreview, filterClips, suppressClipboardCapture, suppressImageCapture, useClipboard, type ClipEntry } from "../lib/clipboard";
+import { clipPreview, filterClips, useClipThumb, useClipboard, type ClipEntry } from "../lib/clipboard";
 import { isDraggingOut } from "../lib/drag";
 import { GRAB_TRANSITION, RECOIL_TRANSITION, useDragOut } from "../lib/use-drag-out";
 import { getAppearance, setAppearance } from "../lib/appearance";
@@ -191,10 +191,11 @@ export function SummonPanel() {
     const result = results[idx];
     if (!result || busy || (result.kind === "item" && result.item.kind === "File")) return;
     setBusy(true);
-    authBusyRef.current = true; // getTextValue can raise Touch ID for confidential items
+    authBusyRef.current = true; // copying can raise Touch ID for confidential items
     try {
-      const value = result.kind === "clip" ? result.clip.value ?? "" : await getTextValue(result.item.id);
-      await navigator.clipboard.writeText(value);
+      // Core writes the pasteboard, so clipboard history skips this copy.
+      if (result.kind === "clip") await copyClip(result.clip.id);
+      else await copyItem(result.item.id);
       sfx.move();
       showFlash("Copied");
     } catch {
@@ -210,19 +211,13 @@ export function SummonPanel() {
     setBusy(true);
     sfx.paste();
     try {
-      if (clip.kind === "image") {
-        if (!clip.path) {
-          await invoke("summon_hide");
-          return;
-        }
-        suppressImageCapture();
-        await summonPasteImagePath(clip.path);
+      if (clip.kind === "image" && !clip.hasImage) {
+        await invoke("summon_hide");
         return;
       }
-      const value = clip.value ?? "";
-      suppressClipboardCapture(value);
-      await navigator.clipboard.writeText(value);
-      await invoke("summon_paste");
+      // Core puts it on the pasteboard (history skips its own write), then
+      // the panel hides and ⌘V goes to the previous app.
+      await summonPasteClip(clip.id);
     } catch {
       await invoke("summon_hide");
     }
@@ -239,12 +234,12 @@ export function SummonPanel() {
     if (it.kind === "File") {
       if (contentType(it) === "image") {
         setBusy(true);
-        authBusyRef.current = true; // summon_paste_image can raise Touch ID for confidential images
+        authBusyRef.current = true; // summon_paste_item can raise Touch ID for confidential images
         sfx.paste();
         try {
-          await summonPasteImage(it.id);
+          await summonPasteItem(it.id);
         } catch {
-          addToTray({ kind: "item", itemId: it.id, label: it.label });
+          void addItemToTray(it.id, it.label);
           void invoke("show_tray");
           sfx.move();
           showFlash("Added to tray");
@@ -255,20 +250,19 @@ export function SummonPanel() {
         return;
       }
       // can't paste a file as text — stage it to the tray to drag out
-      addToTray({ kind: "item", itemId: it.id, label: it.label });
+      void addItemToTray(it.id, it.label);
       void invoke("show_tray");
       sfx.move();
       showFlash("Added to tray");
       return;
     }
     setBusy(true);
-    authBusyRef.current = true; // get_text_value can raise Touch ID for confidential items
+    authBusyRef.current = true; // summon_paste_item can raise Touch ID for confidential items
     sfx.paste();
     try {
-      const value = await getTextValue(it.id);
-      suppressClipboardCapture(value);
-      await navigator.clipboard.writeText(value);
-      await invoke("summon_paste");
+      // Core decrypts (after Touch ID if Confidential) and writes the
+      // pasteboard itself; no value passes through the webview.
+      await summonPasteItem(it.id);
     } catch (err) {
       // Deliberate Touch ID cancel: dismiss the panel as before. A real failure:
       // keep the panel up and flash why, so the user can try the unlock again.
@@ -352,18 +346,18 @@ export function SummonPanel() {
     const result = results[idx];
     if (result?.kind === "item") {
       const it = result.item;
-      addToTray({ kind: "item", itemId: it.id, label: it.label });
+      void addItemToTray(it.id, it.label);
       void invoke("show_tray");
       sfx.move();
       showFlash("Added to tray");
     } else if (result?.kind === "clip") {
-      addToTray({ kind: "text", value: result.clip.value ?? "", label: result.clip.label, isUrl: result.clip.isUrl });
+      void addClipToTray(result.clip.id);
       void invoke("show_tray");
       sfx.move();
       showFlash("Added to tray");
     } else if (q.trim()) {
       const value = q.trim();
-      addToTray({ kind: "text", value, label: value.split("\n")[0].slice(0, 40) || "Note", isUrl: /^https?:\/\/\S+$/i.test(value) });
+      void addTextToTray({ value, label: value.split("\n")[0].slice(0, 40) || "Note", isUrl: /^https?:\/\/\S+$/i.test(value) });
       void invoke("show_tray");
       setQ("");
       setIdx(0);
@@ -703,6 +697,7 @@ function ClipResultRow({ clip, active, onClick, onHover }: { clip: ClipEntry; ac
   const Icon = clip.kind === "image" ? ImageIcon : clip.isUrl ? Link2 : StickyNote;
   const preview = clipPreview(clip);
   const source = clip.sourceApp?.trim();
+  const thumb = useClipThumb(clip);
   const rowRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (active) rowRef.current?.scrollIntoView({ block: "nearest" });
@@ -717,7 +712,7 @@ function ClipResultRow({ clip, active, onClick, onHover }: { clip: ClipEntry; ac
     >
       {active && <motion.div layoutId="sel-bg" transition={SEL} className="absolute inset-0 rounded-[14px] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04),0_10px_26px_-12px_rgba(0,0,0,0.24)] ring-1 ring-black/[0.05]" />}
       <span className="relative z-10 grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-[10px]" style={{ color: TINTS.sky.tileInk }}>
-        {clip.kind === "image" && clip.thumb ? <img src={clip.thumb} alt="" draggable={false} className="h-full w-full object-cover" /> : <Icon size={19} strokeWidth={1.9} />}
+        {clip.kind === "image" && thumb ? <img src={thumb} alt="" draggable={false} className="h-full w-full object-cover" /> : <Icon size={19} strokeWidth={1.9} />}
       </span>
       <span className="relative z-10 min-w-0 flex-1">
         <span className="block truncate text-[14px] font-semibold tracking-[-0.01em] text-[var(--ink)]">{clip.label}</span>

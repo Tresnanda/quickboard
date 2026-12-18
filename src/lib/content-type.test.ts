@@ -2,13 +2,9 @@
 // pure classifiers `fileExt` and `contentType`. No appearance overrides are set,
 // so getAppearance(...).type is undefined and derivation runs.
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { fileExt, contentType, CONTENT_TYPE_LABEL } from "./content-type";
 import type { Item } from "./types";
-
-beforeEach(() => {
-  localStorage.clear();
-});
 
 function makeItem(overrides: Partial<Item>): Item {
   return {

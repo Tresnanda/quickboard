@@ -1,33 +1,40 @@
 //! [`Core`]: the single entry handle every UI talks to.
 
-use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
 use zeroize::Zeroizing;
 
+use crate::appearance::{Appearance, AppearanceEntry, AppearancePatch, OwnerKind};
 use crate::blobs::BlobReader;
+use crate::clips::{ClipLimits, ClipWatch};
 use crate::crypto::new_key;
+use crate::events::{Change, Listener};
 use crate::gate::gate_confidential;
-use crate::history;
+use crate::kv::{Flags, FlagsPatch, Profile, ProfilePatch, Settings, SettingsPatch};
 use crate::migrate::{self, DbError};
-use crate::mime::{ext_for_mime, mime_guess_from_name};
-use crate::model::{FileInfo, Item};
-use crate::platform::{Authorizer, KeyError, KeyProvider};
+use crate::mime::mime_guess_from_name;
+use crate::model::{FileInfo, Item, Kind};
+use crate::platform::{Authorizer, KeyError, KeyProvider, Pasteboard};
+use crate::seal::Sealer;
 use crate::staging;
 use crate::store::Store;
+use crate::taxonomy::{Category, Environment};
 
 /// Where Core keeps its files.
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// The app-data folder: `quickboard.db`, `blobs/`, `clips.enc`, `staged/`.
-    /// Migration snapshots go next to it, as `<name>.backup-v<from>-<ms>`.
+    /// The app-data folder: `quickboard.db` and `blobs/`. Migration snapshots
+    /// go next to it, as `<name>.backup-v<from>-<ms>`.
     pub data_dir: PathBuf,
-    /// The OS temp folder, home of `quickboard-drag/` and `quickboard-clip/`.
+    /// The OS temp folder, home of `quickboard-drag/` (drag-out decrypts
+    /// that live only while a drag is in flight).
     pub temp_dir: PathBuf,
 }
 
@@ -133,10 +140,8 @@ impl From<DbError> for OpenError {
     }
 }
 
-/// Mtime grace before an unreferenced staged file may be swept: spares a file
-/// another window staged mid-startup.
-const STAGED_SWEEP_GRACE: Duration = Duration::from_secs(30);
-/// Mtime grace for temp files: spares a drag or capture still in flight.
+/// Mtime grace for drag temp files at startup: spares a drag in flight in
+/// another process instance.
 const TEMP_SWEEP_GRACE: Duration = Duration::from_secs(300);
 
 /// Owns the encrypted store, the blobs folder and the DEK. Thread-safe: share
@@ -145,8 +150,13 @@ const TEMP_SWEEP_GRACE: Duration = Duration::from_secs(300);
 /// Errors are plain strings for now because they cross the Tauri IPC boundary
 /// unchanged; the UI matches some of them by text.
 pub struct Core {
-    store: Mutex<Store>,
-    paths: Paths,
+    pub(crate) store: Mutex<Store>,
+    pub(crate) paths: Paths,
+    pub(crate) listeners: Mutex<Vec<Listener>>,
+    pub(crate) watch: Mutex<ClipWatch>,
+    pub(crate) clip_limits: Mutex<ClipLimits>,
+    /// Mirror of the Clipboard-history setting, read by every poll.
+    pub(crate) history_on: AtomicBool,
 }
 
 impl Core {
@@ -158,7 +168,8 @@ impl Core {
     ///    data is [`OpenError::Recovery`].
     /// 3. Check the DEK against the data ([`OpenError::WrongKey`]), snapshot
     ///    and migrate to the current format, finish interrupted file swaps.
-    /// 4. Sweep orphan blobs and temp files of interrupted writes.
+    /// 4. Purge removed clips and Tray entries, sweep orphan blobs and
+    ///    leftover drag-out temp files.
     pub fn open(paths: Paths, keys: &dyn KeyProvider) -> Result<Core, OpenError> {
         let had_data = migrate::has_data(&paths.data_dir).map_err(OpenError::Store)?;
         let key = Zeroizing::new(match keys.load()? {
@@ -171,14 +182,26 @@ impl Core {
             }
         });
         std::fs::create_dir_all(&paths.data_dir).map_err(OpenError::DataDir)?;
-        let (conn, key_id) = migrate::open_db(&paths.data_dir, &key, had_data)?;
-        let store = Store::new(conn, *key, key_id, paths.data_dir.join(migrate::BLOB_DIR));
+        let (conn, key_id) = migrate::open_db(&paths, &key, had_data)?;
+        let store = Store::new(
+            conn,
+            Sealer::new(*key, key_id, paths.data_dir.join(migrate::BLOB_DIR)),
+        );
+        let history = store
+            .settings()
+            .map_err(OpenError::Store)?
+            .clipboard_history;
         let core = Core {
             store: Mutex::new(store),
             paths,
+            listeners: Mutex::new(Vec::new()),
+            watch: Mutex::new(ClipWatch::default()),
+            clip_limits: Mutex::new(ClipLimits::default()),
+            history_on: AtomicBool::new(history),
         };
+        core.purge_removed(i64::MAX).map_err(OpenError::Store)?;
         core.sweep_orphan_blobs().map_err(OpenError::Store)?;
-        migrate::sweep_history_temps(&core.paths.data_dir);
+        staging::sweep_flat_dir(&core.drag_dir(), &Default::default(), TEMP_SWEEP_GRACE);
         Ok(core)
     }
 
@@ -188,7 +211,7 @@ impl Core {
 
     /// The store, recovering from a poisoned lock: a panic in one handler
     /// must not lock every later caller out.
-    fn store(&self) -> MutexGuard<'_, Store> {
+    pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -207,24 +230,24 @@ impl Core {
         read(&store)
     }
 
-    /// `<data>/staged`: durable Tray staging. NOT the OS temp dir: macOS reaps
-    /// files under `/var/folders/.../T/` after ~3 days, but the Tray keeps a
-    /// path reference indefinitely, so a staged image that outlived its bytes
-    /// silently "turned into a file". Orphans are reclaimed by
-    /// [`Core::sweep_staged_files`] on startup (not on remove, which is undoable).
-    fn staged_dir(&self) -> PathBuf {
-        self.paths.data_dir.join("staged")
-    }
-
-    fn drag_dir(&self) -> PathBuf {
+    pub(crate) fn drag_dir(&self) -> PathBuf {
         self.paths.temp_dir.join("quickboard-drag")
     }
 
-    fn clip_capture_dir(&self) -> PathBuf {
-        self.paths.temp_dir.join("quickboard-clip")
+    /// Hard-delete clips and Tray entries removed before `before` (ms).
+    fn purge_removed(&self, before: i64) -> Result<(), String> {
+        let store = self.store();
+        let tx = store
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let gone = crate::clips::purge_removed(&tx, before)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        store.s.delete_blobs(gone.iter());
+        Ok(())
     }
 
-    /// Delete blob files no live Item references (an interrupted delete, a
+    /// Delete blob files no live record references (an interrupted delete, a
     /// failed insert, pre-migration blobs, temp files). Runs on open; returns
     /// the count removed.
     pub fn sweep_orphan_blobs(&self) -> Result<u32, String> {
@@ -240,6 +263,17 @@ impl Core {
         self.store().list()
     }
 
+    fn items_changed(&self, ids: &[&str], taxonomy: bool) {
+        self.emit(Change::Items {
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+        });
+        if taxonomy {
+            self.emit(Change::Taxonomy);
+        }
+    }
+
+    /// Add a text Item, placed by Environment and Category name (created if
+    /// missing).
     pub fn add_text_item(
         &self,
         label: &str,
@@ -248,8 +282,11 @@ impl Core {
         confidential: bool,
         value: &str,
     ) -> Result<String, String> {
-        self.store()
-            .add_text(label, category, environment, confidential, value)
+        let id = self
+            .store()
+            .add_text(label, category, environment, confidential, value)?;
+        self.items_changed(&[&id], true);
+        Ok(id)
     }
 
     /// Stream the file at `src_path` into an encrypted blob and store it as a
@@ -270,7 +307,7 @@ impl Core {
             .unwrap_or("file")
             .to_string();
         let mime = mime_guess_from_name(&filename);
-        self.store().add_file(
+        let id = self.store().add_file(
             label,
             category,
             environment,
@@ -278,7 +315,9 @@ impl Core {
             &filename,
             &mime,
             &mut src,
-        )
+        )?;
+        self.items_changed(&[&id], true);
+        Ok(id)
     }
 
     /// Edit an Item; `value` re-encrypts the body of a text Item. Changing the
@@ -292,64 +331,205 @@ impl Core {
         confidential: bool,
         value: Option<&str>,
     ) -> Result<(), String> {
-        let mut store = self.store();
-        let old_blob = store.update_item(id, label, category, environment, confidential, value)?;
-        if let Some(name) = old_blob {
+        {
+            let store = self.store();
+            let old_blob =
+                store.update_item(id, label, category, environment, confidential, value)?;
             // Committed; a failed delete leaves an orphan for the next sweep.
-            let _ = crate::blobs::delete(store.blob_dir(), &name);
+            store.s.delete_blobs(old_blob.iter());
         }
+        self.items_changed(&[id], true);
         Ok(())
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), String> {
-        self.store().set_pinned(id, pinned)
-    }
-
-    /// Delete an Item: tombstone the row (every ciphertext cleared), then,
-    /// once that has committed, remove its blob. A crash in between leaves an
-    /// orphan the startup sweep removes.
-    pub fn delete_item(&self, id: &str) -> Result<(), String> {
-        let store = self.store();
-        if let Some(name) = store.delete(id)? {
-            crate::blobs::delete(store.blob_dir(), &name)
-                .map_err(|e| format!("item deleted, but its file could not be removed yet: {e}"))?;
-        }
+        self.store().set_pinned(id, pinned)?;
+        self.items_changed(&[id], false);
         Ok(())
     }
 
+    /// Delete an Item: tombstone the row (every ciphertext cleared, its
+    /// appearance and Tray references dropped), then, once that has
+    /// committed, remove its blob. A crash in between leaves an orphan the
+    /// startup sweep removes.
+    pub fn delete_item(&self, id: &str) -> Result<(), String> {
+        let res = {
+            let store = self.store();
+            let gone = store.delete(id)?;
+            let mut err = None;
+            for name in &gone {
+                if let Err(e) = crate::blobs::delete(store.blob_dir(), name) {
+                    err = Some(format!(
+                        "item deleted, but its file could not be removed yet: {e}"
+                    ));
+                }
+            }
+            err
+        };
+        self.items_changed(&[id], false);
+        self.emit(Change::Appearance);
+        self.emit(Change::Tray);
+        match res {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// Move an Item to the Environment named `environment` (created if
+    /// missing), into the Category of the same name there.
     pub fn set_environment(&self, id: &str, environment: &str) -> Result<(), String> {
-        self.store().set_environment(id, environment)
+        self.store().set_environment(id, environment)?;
+        self.items_changed(&[id], true);
+        Ok(())
     }
 
     // --- Environments and Categories --------------------------------------
 
-    pub fn list_categories(&self) -> Result<Vec<String>, String> {
-        self.store().list_categories()
+    /// Every Environment, in sidebar order.
+    pub fn list_environments(&self) -> Result<Vec<Environment>, String> {
+        let store = self.store();
+        store.environments(&store.conn)
     }
 
-    pub fn list_environments(&self) -> Result<Vec<String>, String> {
-        self.store().list_environments()
+    /// Every Category, by Environment, then name.
+    pub fn list_categories(&self) -> Result<Vec<Category>, String> {
+        let store = self.store();
+        store.categories(&store.conn)
     }
 
-    pub fn rename_category(
+    fn taxonomy_changed(&self, gone: Vec<String>) {
+        self.store().s.delete_blobs(gone.iter());
+        self.emit(Change::Taxonomy);
+        self.emit(Change::Items { ids: Vec::new() });
+        self.emit(Change::Appearance);
+    }
+
+    /// A new, empty Environment (names are unique, ignoring case).
+    pub fn create_environment(&self, name: &str) -> Result<String, String> {
+        let id = self.store().create_environment(name)?;
+        self.emit(Change::Taxonomy);
+        Ok(id)
+    }
+
+    pub fn rename_environment(&self, id: &str, name: &str) -> Result<(), String> {
+        self.store().rename_environment(id, name)?;
+        self.taxonomy_changed(Vec::new());
+        self.emit(Change::Settings);
+        Ok(())
+    }
+
+    /// Delete an Environment in one transaction; its Items (and Categories)
+    /// move to the Environment named `reassign_to`.
+    pub fn delete_environment(&self, id: &str, reassign_to: &str) -> Result<(), String> {
+        let gone = self.store().delete_environment(id, reassign_to)?;
+        self.taxonomy_changed(gone);
+        self.emit(Change::Settings);
+        Ok(())
+    }
+
+    /// Rename Categories (one folder across several Environments) in one
+    /// transaction; onto an existing name in the same Environment, they merge.
+    pub fn rename_categories(&self, ids: &[String], name: &str) -> Result<(), String> {
+        let gone = self.store().rename_categories(ids, name)?;
+        self.taxonomy_changed(gone);
+        Ok(())
+    }
+
+    /// Delete Categories in one transaction; their Items move to
+    /// "Uncategorized" in the same Environment.
+    pub fn delete_categories(&self, ids: &[String]) -> Result<(), String> {
+        let gone = self.store().delete_categories(ids)?;
+        self.taxonomy_changed(gone);
+        Ok(())
+    }
+
+    // --- Appearance -------------------------------------------------------
+
+    /// Every appearance row (Items, Categories, Environments).
+    pub fn list_appearance(&self) -> Result<Vec<AppearanceEntry>, String> {
+        self.store().appearance_list()
+    }
+
+    pub fn appearance(&self, kind: OwnerKind, id: &str) -> Result<Appearance, String> {
+        self.store().appearance(kind, id)
+    }
+
+    pub fn set_appearance(
         &self,
-        old: &str,
-        new: &str,
-        environment: Option<&str>,
+        kind: OwnerKind,
+        id: &str,
+        patch: &AppearancePatch,
     ) -> Result<(), String> {
-        self.store().rename_category(old, new, environment)
+        self.store().set_appearance(kind, id, patch)?;
+        self.emit(Change::Appearance);
+        Ok(())
     }
 
-    pub fn delete_category(&self, category: &str, environment: Option<&str>) -> Result<(), String> {
-        self.store().delete_category(category, environment)
+    /// Set an owner's cover from a `data:` URL, or remove it with `None`. The
+    /// image is stored as an encrypted blob.
+    pub fn set_cover(
+        &self,
+        kind: OwnerKind,
+        id: &str,
+        data_url: Option<&str>,
+    ) -> Result<(), String> {
+        let parsed = match data_url {
+            Some(u) => Some(crate::files::parse_data_url(u)?),
+            None => None,
+        };
+        {
+            let store = self.store();
+            let old = store.set_cover(
+                kind,
+                id,
+                parsed.as_ref().map(|(m, b)| {
+                    let m: &str = if m.is_empty() { "image/png" } else { m };
+                    (m, b.as_slice())
+                }),
+            )?;
+            store.s.delete_blobs(old.iter());
+        }
+        self.emit(Change::Appearance);
+        Ok(())
     }
 
-    pub fn rename_environment(&self, old: &str, new: &str) -> Result<(), String> {
-        self.store().rename_environment(old, new)
+    /// An owner's cover image `(mime, bytes)`.
+    pub fn cover(&self, kind: OwnerKind, id: &str) -> Result<Option<(String, Vec<u8>)>, String> {
+        self.store().cover(kind, id)
     }
 
-    pub fn delete_environment(&self, environment: &str, reassign_to: &str) -> Result<(), String> {
-        self.store().delete_environment(environment, reassign_to)
+    // --- Settings, profile, flags -----------------------------------------
+
+    pub fn settings(&self) -> Result<Settings, String> {
+        self.store().settings()
+    }
+
+    pub fn update_settings(&self, patch: SettingsPatch) -> Result<Settings, String> {
+        let s = self.store().update_settings(patch)?;
+        self.history_on
+            .store(s.clipboard_history, Ordering::Relaxed);
+        self.emit(Change::Settings);
+        Ok(s)
+    }
+
+    pub fn profile(&self) -> Result<Profile, String> {
+        self.store().profile()
+    }
+
+    pub fn update_profile(&self, patch: ProfilePatch) -> Result<Profile, String> {
+        let p = self.store().update_profile(patch)?;
+        self.emit(Change::Settings);
+        Ok(p)
+    }
+
+    pub fn flags(&self) -> Result<Flags, String> {
+        self.store().flags()
+    }
+
+    pub fn update_flags(&self, patch: FlagsPatch) -> Result<Flags, String> {
+        let f = self.store().update_flags(patch)?;
+        self.emit(Change::Settings);
+        Ok(f)
     }
 
     // --- Gated egress (may prompt; call off the UI thread) -----------------
@@ -385,51 +565,65 @@ impl Core {
         Ok(bytes)
     }
 
+    /// Put an Item on the pasteboard (gated): a text Item's value, or an
+    /// image file's image. History skips the write.
+    pub fn copy_item(
+        &self,
+        id: &str,
+        auth: &dyn Authorizer,
+        pb: &dyn Pasteboard,
+    ) -> Result<(), String> {
+        let kind = self.store().row(id)?.kind;
+        match kind {
+            Kind::Text => {
+                let v = Zeroizing::new(self.get_text_value(id, auth)?);
+                self.write_text_to_pasteboard(pb, &v)
+            }
+            Kind::File => {
+                let bytes = Zeroizing::new(self.read_image(id, auth)?);
+                self.write_image_to_pasteboard(pb, &bytes)
+            }
+        }
+    }
+
     /// Decrypt a file Item into `<temp>/quickboard-drag/<filename>` for
     /// drag-out and return that path. Streams; never holds the whole file.
+    /// Release it with [`Core::release_drag_files`] when the drag ends.
     pub fn file_to_temp(&self, id: &str, auth: &dyn Authorizer) -> Result<String, String> {
         let (info, mut reader) = self.open_file(id, auth)?;
+        self.write_drag_file(&info.filename, &mut reader)
+            .map_err(|e| format!("item {id}: {e}"))
+    }
+
+    // --- Drag-out temp files ----------------------------------------------
+
+    /// Write `src` to `<temp>/quickboard-drag/<name>` and return the path.
+    pub(crate) fn write_drag_file(&self, name: &str, src: &mut dyn Read) -> Result<String, String> {
         let dir = self.drag_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let p = dir.join(&info.filename);
-        let res = File::create(&p).and_then(|mut f| std::io::copy(&mut reader, &mut f));
+        let name = staging::safe_file_name(name, "");
+        let p = dir.join(name);
+        let res = File::create(&p).and_then(|mut f| std::io::copy(src, &mut f));
         if let Err(e) = res {
             let _ = std::fs::remove_file(&p);
-            return Err(format!("item {id}: {e}"));
+            return Err(e.to_string());
         }
         Ok(p.to_string_lossy().to_string())
     }
 
-    // --- Clipboard history ---------------------------------------------------
-
-    /// Persist the Clipboard history buffer (a JSON array), encrypted. The
-    /// write is atomic: a crash leaves the previous buffer intact.
-    pub fn save_clip_history(&self, json: &str) -> Result<(), String> {
-        let store = self.store();
-        history::save(&self.paths.data_dir, store.key(), store.key_id(), json)
+    /// Delete drag-out temp files once their drag has ended. Paths outside
+    /// the drag folder are ignored. Returns the count removed.
+    pub fn release_drag_files(&self, paths: &[String]) -> u32 {
+        let dir = self.drag_dir();
+        let mut n = 0;
+        for p in paths {
+            let p = Path::new(p);
+            if p.parent() == Some(dir.as_path()) && std::fs::remove_file(p).is_ok() {
+                n += 1;
+            }
+        }
+        n
     }
-
-    /// Load the Clipboard history buffer; `"[]"` when none was saved yet. A
-    /// file that fails to decrypt is moved aside to `clips.enc.corrupt-<ms>`
-    /// (never overwritten) and reported as an error.
-    pub fn load_clip_history(&self) -> Result<String, String> {
-        let store = self.store();
-        history::load(&self.paths.data_dir, store.key(), store.key_id())
-    }
-
-    /// Stash a captured clipboard image (PNG) as
-    /// `<temp>/quickboard-clip/<stamp:x>/clip.png` and return the path.
-    pub fn write_clip_capture(&self, png: &[u8]) -> Result<String, String> {
-        staging::write_staged(
-            &self.clip_capture_dir(),
-            staging::now_nanos(),
-            "clip.png",
-            "",
-            png,
-        )
-    }
-
-    // --- Staging and temp files ---------------------------------------------
 
     /// Write a small `data:` URL image to `<temp>/quickboard-drag/drag-icon.png`
     /// for use as a drag preview.
@@ -449,60 +643,8 @@ impl Core {
     }
 
     /// Write a Tray text entry to a temp `.txt` so it can ride along in a mixed
-    /// (files + text) drag-out. Lives in the temp dir the drop-to-save
-    /// listeners ignore.
+    /// (files + text) drag-out. Release it like any drag file.
     pub fn stage_text_file(&self, label: &str, value: &str) -> Result<String, String> {
         staging::write_text_note(&self.drag_dir(), label, value)
-    }
-
-    /// Stage bytes dropped into the UI as a `data:` URL (browser image drags,
-    /// Finder files on the Tray) in the durable staged dir.
-    pub fn stage_blob_file(&self, data_url: &str, name: &str) -> Result<String, String> {
-        let (mime, bytes) = crate::files::parse_data_url(data_url)?;
-        staging::write_staged(
-            &self.staged_dir(),
-            staging::now_nanos(),
-            name,
-            ext_for_mime(mime),
-            &bytes,
-        )
-    }
-
-    /// Copy an already-written file (a Clipboard-lane image in the temp clip
-    /// dir) into the durable staged dir, so a Shelf entry referencing it
-    /// survives temp reaping. `mime` backfills an extension when `name` has none.
-    pub fn persist_staged_file(
-        &self,
-        path: &str,
-        name: &str,
-        mime: Option<&str>,
-    ) -> Result<String, String> {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        staging::write_staged(
-            &self.staged_dir(),
-            staging::now_nanos(),
-            name,
-            ext_for_mime(mime.unwrap_or("")),
-            &bytes,
-        )
-    }
-
-    /// Startup sweep: delete staged files the Tray no longer references.
-    /// No undo is pending across a restart, so an unreferenced file is a true
-    /// orphan. Returns the count removed.
-    pub fn sweep_staged_files(&self, keep: Vec<String>) -> u32 {
-        let keep: HashSet<String> = keep.into_iter().collect();
-        staging::sweep_dir(&self.staged_dir(), &keep, STAGED_SWEEP_GRACE)
-    }
-
-    /// Startup sweep: delete plaintext temp files (drag-out decrypts, clipboard
-    /// captures) the Tray/Clipboard no longer reference. Returns the count removed.
-    pub fn sweep_temp_files(&self, keep: Vec<String>) -> u32 {
-        let keep: HashSet<String> = keep.into_iter().collect();
-        let mut n = staging::sweep_flat_dir(&self.drag_dir(), &keep, TEMP_SWEEP_GRACE);
-        // quickboard-clip nests per-capture stamp subdirs — same layout as the
-        // staged dir, so the subdir sweeper is the right tool.
-        n += staging::sweep_dir(&self.clip_capture_dir(), &keep, TEMP_SWEEP_GRACE);
-        n
     }
 }

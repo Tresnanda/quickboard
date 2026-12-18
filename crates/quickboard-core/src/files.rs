@@ -1,5 +1,5 @@
-//! Plain file I/O at user-chosen paths (backup export/import, folder-cover
-//! images) and the `data:` URL encoding the webview UI exchanges images in.
+//! Plain file I/O at user-chosen paths (images picked for a cover or an
+//! avatar) and the `data:` URL encoding the webview UI exchanges images in.
 
 use base64::Engine as _;
 
@@ -34,16 +34,6 @@ pub fn read_image_as_data_url(path: &str) -> Result<String, String> {
     Ok(to_data_url(&mime, &bytes))
 }
 
-/// Write a UTF-8 text file to a user-chosen path (backup export).
-pub fn save_text_file(path: &str, contents: &str) -> Result<(), String> {
-    std::fs::write(path, contents).map_err(|e| e.to_string())
-}
-
-/// Read a UTF-8 text file from a user-chosen path (backup import).
-pub fn read_text_file(path: &str) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,17 +45,6 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
-    }
-
-    #[test]
-    fn save_and_read_text_file_round_trip() {
-        let root = scratch("txtfile");
-        let p = root.join("quickboard-backup.json");
-        let path = p.to_string_lossy().to_string();
-        let contents = "{\"version\":1,\"items\":[]}";
-        save_text_file(&path, contents).unwrap();
-        assert_eq!(read_text_file(&path).unwrap(), contents);
-        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

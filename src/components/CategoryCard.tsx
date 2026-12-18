@@ -3,7 +3,8 @@ import { motion, useMotionTemplate, useMotionValue, useReducedMotion, useSpring 
 import { MoreHorizontal } from "lucide-react";
 import { coverColors, coverGradient } from "../lib/cover";
 import { categoryTint } from "../lib/tints";
-import { useAppearance } from "../lib/appearance";
+import { useCategoryAppearance } from "../lib/appearance";
+import { useItems } from "../lib/items-store";
 import { useShaderBake } from "./ShaderBaker";
 import { cn } from "../lib/utils";
 
@@ -24,7 +25,8 @@ export function CategoryCard({
   onEdit?: () => void;
 }) {
   const reduce = useReducedMotion();
-  const app = useAppearance(`cat:${category}`);
+  const { activeEnvironment } = useItems();
+  const app = useCategoryAppearance(category, activeEnvironment);
   const tint = app.tint ?? categoryTint(category);
   const cover = app.cover;
 

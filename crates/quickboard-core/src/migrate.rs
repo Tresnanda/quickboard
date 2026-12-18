@@ -4,15 +4,21 @@
 //! The schema version is SQLite's `PRAGMA user_version`:
 //!
 //! - `0`: v0.2.5 (format v1), or an empty database.
-//! - `2`: format v2 (this module's [`SCHEMA_V2`]).
+//! - `2`: format v2 ([`SCHEMA_V2`]): encrypted Items, plaintext Category and
+//!   Environment names, history in `clips.enc`, Tray and settings still in
+//!   the webviews' localStorage.
+//! - `3`: format v3 ([`SCHEMA_V3`]): Environments, Categories, appearance,
+//!   clips, Tray and settings as encrypted tables; see [`to_v3`].
 //!
 //! Before any pending migration runs on a folder that holds data, the whole
 //! folder is copied into a sibling `<folder>.backup-v<from>-<ms>` folder.
 //! Each migration commits its schema change and `user_version` in one
 //! transaction. File work that can't be in the transaction (re-encrypting
 //! blobs and `clips.enc`) is written beside the old files under new names
-//! first; the commit is what switches over. See [`to_v2`] for the crash-safety
-//! argument.
+//! first; the commit is what switches over. Plaintext files a migration
+//! imports (history, staged Tray files, clip captures) are deleted only after
+//! its commit, and again on every later open. See [`to_v2`] and [`to_v3`] for
+//! the crash-safety argument.
 
 use std::collections::HashSet;
 use std::io::Cursor;
@@ -25,12 +31,19 @@ use crate::crypto::{field, open, seal, v1_decrypt, AadKind, Binding, DataKey, Ke
 use crate::failpoint;
 use crate::fsutil::{self, now_ms};
 use crate::history;
+use crate::legacy;
+use crate::seal::Sealer;
 use crate::store::{file_content_type, FileMeta};
+use crate::Paths;
 
 pub(crate) const DB_FILE: &str = "quickboard.db";
 pub(crate) const BLOB_DIR: &str = "blobs";
 /// The schema this build reads and writes.
-pub(crate) const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
+/// Where v0.2.5–v2 staged Tray files lived (plaintext), under the data dir.
+pub(crate) const LEGACY_STAGED_DIR: &str = "staged";
+/// Where v0.2.5–v2 parked clipboard image captures (plaintext), under temp.
+pub(crate) const LEGACY_CLIP_DIR: &str = "quickboard-clip";
 const KEY_CHECK_PLAINTEXT: &[u8] = b"quickboard key check v2";
 
 /// The format-v2 schema. `meta` holds exactly one row. `category` and
@@ -64,6 +77,101 @@ CREATE TABLE items(
   deleted_at INTEGER
 );
 CREATE INDEX items_live ON items(deleted_at);
+";
+
+/// What format v3 adds to v2. `items` is rebuilt with `environment_id` and
+/// `category_id` instead of the plaintext names (see [`to_v3`]). Every name,
+/// label, value and setting is a ciphertext bound to its row; plaintext is
+/// ids, timestamps, flags, sizes, kinds and order.
+pub(crate) const SCHEMA_V3: &str = "
+CREATE TABLE environments(
+  id TEXT PRIMARY KEY NOT NULL,
+  name BLOB NOT NULL,
+  position INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE categories(
+  id TEXT PRIMARY KEY NOT NULL,
+  environment_id TEXT NOT NULL REFERENCES environments(id),
+  name BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX categories_env ON categories(environment_id);
+CREATE TABLE items_v3(
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('Text', 'File')),
+  confidential INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  label BLOB,
+  environment_id TEXT REFERENCES environments(id),
+  category_id TEXT REFERENCES categories(id),
+  body BLOB,
+  file_meta BLOB,
+  blob_name TEXT,
+  content_type TEXT,
+  mime TEXT,
+  size INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  deleted_at INTEGER
+);
+CREATE TABLE appearance(
+  owner_kind TEXT NOT NULL CHECK (owner_kind IN ('item', 'category', 'environment')),
+  owner_id TEXT NOT NULL,
+  data BLOB NOT NULL,
+  cover_blob TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (owner_kind, owner_id)
+);
+CREATE TABLE clips(
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('text', 'image')),
+  seq INTEGER NOT NULL,
+  captured_at INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  blob_name TEXT,
+  thumb_blob TEXT,
+  removed_at INTEGER
+);
+CREATE TABLE tray_lanes(
+  id TEXT PRIMARY KEY NOT NULL,
+  name BLOB NOT NULL,
+  position INTEGER NOT NULL
+);
+CREATE TABLE kv(
+  key TEXT PRIMARY KEY NOT NULL,
+  value BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE legacy_files(
+  id TEXT PRIMARY KEY NOT NULL,
+  data BLOB NOT NULL,
+  blob_name TEXT NOT NULL
+);
+ALTER TABLE meta ADD COLUMN legacy_import_at INTEGER;
+";
+
+/// Created after `items` is rebuilt, because it references it.
+const SCHEMA_V3_TRAY: &str = "
+CREATE INDEX items_live ON items(deleted_at);
+CREATE TABLE tray_entries(
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('item', 'text', 'file')),
+  item_id TEXT REFERENCES items(id),
+  lane_id TEXT REFERENCES tray_lanes(id),
+  position INTEGER NOT NULL,
+  transient INTEGER NOT NULL DEFAULT 0,
+  data BLOB NOT NULL,
+  blob_name TEXT,
+  size INTEGER,
+  created_at INTEGER NOT NULL,
+  removed_at INTEGER
+);
 ";
 
 /// Why the database could not be brought up. Mapped onto
@@ -106,17 +214,46 @@ fn dir_has_entries(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A `file:` URI for `path`, escaping what SQLite's URI parser treats
+/// specially.
+fn sqlite_uri(path: &Path, query: &str) -> String {
+    let mut out = String::from("file:");
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '?' => out.push_str("%3f"),
+            '#' => out.push_str("%23"),
+            ' ' => out.push_str("%20"),
+            c => out.push(c),
+        }
+    }
+    out.push('?');
+    out.push_str(query);
+    out
+}
+
 /// Whether `data_dir` already holds Quickboard data, decided without creating
-/// or writing anything: a `meta` row (format v2), any legacy Item row, any
-/// blob, or a Clipboard history file. The key provider can't tell a first
-/// run from a lost key; this can.
+/// or writing anything, the database's `-wal`/`-shm` files included: a
+/// non-empty `-wal` (committed pages not yet checkpointed), a `meta` row, any
+/// legacy Item row, any blob, or a Clipboard history file. The database is
+/// read with `immutable=1`, so SQLite takes no locks and never opens,
+/// checkpoints or deletes the WAL. The key provider can't tell a first run
+/// from a lost key; this can.
 pub(crate) fn has_data(data_dir: &Path) -> Result<bool, String> {
     let db = data_dir.join(DB_FILE);
     if db.exists() {
-        // Read-write without create: a read-only open can fail on a WAL
-        // database whose -shm file is gone. Nothing is written.
-        let conn = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(sql)?;
+        let wal = data_dir.join(format!("{DB_FILE}-wal"));
+        if std::fs::metadata(&wal)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+        {
+            return Ok(true);
+        }
+        let conn = Connection::open_with_flags(
+            sqlite_uri(&db, "immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(sql)?;
         if table_exists(&conn, "meta")? {
             return Ok(true);
         }
@@ -135,16 +272,17 @@ pub(crate) fn has_data(data_dir: &Path) -> Result<bool, String> {
 }
 
 /// Open `quickboard.db`, check `key` against it, snapshot and migrate it to
-/// [`SCHEMA_VERSION`], and finish any file swap a crash interrupted. Returns
-/// the connection (WAL mode) and the key id.
+/// [`SCHEMA_VERSION`], and finish any file work a crash interrupted. Returns
+/// the connection (WAL mode, foreign keys on) and the key id.
 pub(crate) fn open_db(
-    data_dir: &Path,
+    paths: &Paths,
     key: &DataKey,
     had_data: bool,
 ) -> Result<(Connection, KeyId), DbError> {
+    let data_dir = &paths.data_dir;
     let mut conn = Connection::open(data_dir.join(DB_FILE)).map_err(|e| DbError::Store(sql(e)))?;
     // Zero the content of deleted rows and dropped tables, so a tombstone or
-    // the migrated-away v0.2.5 table leaves no old plaintext in free pages.
+    // a migrated-away table leaves no old plaintext in free pages.
     conn.pragma_update(None, "secure_delete", "ON")
         .map_err(|e| DbError::Store(sql(e)))?;
     let from = user_version(&conn).map_err(DbError::Store)?;
@@ -166,12 +304,17 @@ pub(crate) fn open_db(
     }
 
     if from < SCHEMA_VERSION {
-        // A crashed earlier attempt may have left a converted clips file;
-        // the old state is current, so it is stale.
-        let _ = std::fs::remove_file(data_dir.join(history::MIGRATED));
+        if from < 2 {
+            // A crashed earlier 0→2 attempt may have left a converted clips
+            // file; the old state is current, so it is stale.
+            let _ = std::fs::remove_file(data_dir.join(history::MIGRATED));
+        } else {
+            // A committed 0→2 may still have its converted clips file pending.
+            finish_v2(data_dir).map_err(DbError::Store)?;
+        }
         let backup = if had_data {
             Some(
-                snapshot(&conn, data_dir, from).map_err(|message| DbError::Migration {
+                snapshot(&conn, paths, from).map_err(|message| DbError::Migration {
                     from,
                     to: SCHEMA_VERSION,
                     message: format!("could not snapshot the data folder: {message}"),
@@ -181,7 +324,7 @@ pub(crate) fn open_db(
         } else {
             None
         };
-        run_migrations(&mut conn, data_dir, key, from).map_err(|message| DbError::Migration {
+        run_migrations(&mut conn, paths, key, from).map_err(|message| DbError::Migration {
             from,
             to: SCHEMA_VERSION,
             message,
@@ -192,10 +335,12 @@ pub(crate) fn open_db(
         let _ = conn.execute_batch("VACUUM;");
     }
 
-    finish_pending(data_dir).map_err(DbError::Store)?;
+    finish_v3(paths);
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(|e| DbError::Store(sql(e)))?;
     conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(|e| DbError::Store(sql(e)))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|e| DbError::Store(sql(e)))?;
     let (key_id, _) = read_meta(&conn).map_err(DbError::Store)?;
     Ok((conn, key_id))
@@ -250,9 +395,9 @@ fn verify_legacy_key(conn: &Connection, data_dir: &Path, key: &DataKey) -> Resul
     }
 }
 
-/// Finish what a crash after a migration commit left undone: put the
-/// converted Clipboard history in place. Only called at the current schema.
-fn finish_pending(data_dir: &Path) -> Result<(), String> {
+/// Finish what a crash after the 0→2 commit left undone: put the converted
+/// Clipboard history in place. Only called once the database is v2.
+fn finish_v2(data_dir: &Path) -> Result<(), String> {
     let migrated = data_dir.join(history::MIGRATED);
     if migrated.exists() {
         fsutil::durable_rename(&migrated, &data_dir.join(history::FILE))
@@ -261,16 +406,32 @@ fn finish_pending(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Delete the plaintext files the 2→3 migration imported: the history file,
+/// the staged Tray files and the clip captures. Runs on every open at v3, so
+/// a crash between the commit and the delete is finished on the next open.
+/// Best-effort: what can't be deleted now is tried again next time.
+fn finish_v3(paths: &Paths) {
+    let d = &paths.data_dir;
+    let _ = std::fs::remove_file(d.join(history::FILE));
+    let _ = std::fs::remove_file(d.join(history::MIGRATED));
+    let _ = std::fs::remove_dir_all(d.join(LEGACY_STAGED_DIR));
+    let _ = std::fs::remove_dir_all(paths.temp_dir.join(LEGACY_CLIP_DIR));
+    sweep_history_temps(d);
+}
+
 // ---------------------------------------------------------------------------
 // Snapshot
 // ---------------------------------------------------------------------------
 
-/// Copy the whole data folder into `<parent>/<name>.backup-v<from>-<ms>`.
+/// Copy the whole data folder into `<parent>/<name>.backup-v<from>-<ms>`,
+/// plus (before v3) the temp folder of clipboard image captures as
+/// `quickboard-clip/` inside it, since the 2→3 migration deletes it.
 /// The database is copied with `VACUUM INTO` (consistent whatever the journal
 /// mode); every other file is copied and synced. The copy is built under a
 /// `.partial` name and renamed when complete, so a crash never leaves a
 /// half-written folder that looks like a backup.
-fn snapshot(conn: &Connection, data_dir: &Path, from: i64) -> Result<PathBuf, String> {
+fn snapshot(conn: &Connection, paths: &Paths, from: i64) -> Result<PathBuf, String> {
+    let data_dir = &paths.data_dir;
     let parent = data_dir
         .parent()
         .ok_or("the data folder has no parent folder")?;
@@ -298,6 +459,13 @@ fn snapshot(conn: &Connection, data_dir: &Path, from: i64) -> Result<PathBuf, St
         .and_then(|f| f.sync_all())
         .map_err(|e| e.to_string())?;
     copy_tree(data_dir, &partial, true).map_err(|e| e.to_string())?;
+    let clips = paths.temp_dir.join(LEGACY_CLIP_DIR);
+    if from < 3 && clips.is_dir() {
+        let dest = partial.join(LEGACY_CLIP_DIR);
+        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        copy_tree(&clips, &dest, false).map_err(|e| e.to_string())?;
+        fsutil::sync_dir(&dest).map_err(|e| e.to_string())?;
+    }
     fsutil::sync_dir(&partial).map_err(|e| e.to_string())?;
     fsutil::durable_rename(&partial, &done).map_err(|e| e.to_string())?;
     Ok(done)
@@ -328,15 +496,15 @@ fn copy_tree(from: &Path, to: &Path, top: bool) -> std::io::Result<()> {
 // Migrations
 // ---------------------------------------------------------------------------
 
-type MigrationFn = fn(&mut Connection, &Path, &DataKey) -> Result<(), String>;
+type MigrationFn = fn(&mut Connection, &Paths, &DataKey) -> Result<(), String>;
 
 /// Numbered migrations: `(from, to, run)`. Each commits `user_version = to`
-/// with its schema change. M1c appends `(2, 3, …)`.
-const MIGRATIONS: &[(i64, i64, MigrationFn)] = &[(0, 2, to_v2)];
+/// with its schema change.
+const MIGRATIONS: &[(i64, i64, MigrationFn)] = &[(0, 2, to_v2), (2, 3, to_v3)];
 
 fn run_migrations(
     conn: &mut Connection,
-    data_dir: &Path,
+    paths: &Paths,
     key: &DataKey,
     mut version: i64,
 ) -> Result<(), String> {
@@ -345,7 +513,7 @@ fn run_migrations(
             .iter()
             .find(|(from, _, _)| *from == version)
             .ok_or_else(|| format!("no migration from schema {version}"))?;
-        run(conn, data_dir, key)?;
+        run(conn, paths, key)?;
         version = *to;
     }
     Ok(())
@@ -449,7 +617,8 @@ fn ms(secs: Option<i64>) -> i64 {
 /// it names exists (written and synced before the commit); a pending
 /// `clips.enc.v2` is renamed into place on the next open, before anything can
 /// write history. A failure (not a crash) also deletes the new files at once.
-fn to_v2(conn: &mut Connection, data_dir: &Path, key: &DataKey) -> Result<(), String> {
+fn to_v2(conn: &mut Connection, paths: &Paths, key: &DataKey) -> Result<(), String> {
+    let data_dir = &paths.data_dir;
     let key_id = KeyId::random();
     let blob_dir = data_dir.join(BLOB_DIR);
     let legacy = read_legacy_rows(conn)?;
@@ -534,7 +703,7 @@ fn to_v2(conn: &mut Connection, data_dir: &Path, key: &DataKey) -> Result<(), St
         return Err(e);
     }
     failpoint::hit(failpoint::MIGRATE_AFTER_COMMIT).map_err(|e| e.to_string())?;
-    finish_pending(data_dir)
+    finish_v2(data_dir)
 }
 
 fn convert_row(
@@ -621,7 +790,143 @@ fn convert_row(
     Ok(row)
 }
 
-/// Delete every file in the blobs folder that no live Item references:
+/// Migration 2 → 3: format v2 to format v3.
+///
+/// 1. Read every Item's plaintext Category and Environment name and give
+///    each distinct Environment (by name) and Category (by Environment and
+///    name) an id. Decrypt `clips.enc`; write each image clip's PNG (read from
+///    its `quickboard-clip` path, if still there) and thumbnail as encrypted
+///    blobs. Write every file under `<data>/staged/` and
+///    `<temp>/quickboard-clip/` as an encrypted blob too (`legacy_files`):
+///    the webview's localStorage still names them by path, and the one-time
+///    legacy import ([`crate::Core::import_legacy`]) moves them to the Tray.
+/// 2. In one transaction: create the v3 tables, insert the Environments and
+///    Categories with sealed names, rebuild `items` with their ids (no
+///    plaintext names), insert the clips and legacy files, set
+///    `user_version = 3`, commit.
+/// 3. After the commit: delete `clips.enc`, `staged/` and `quickboard-clip/`
+///    (also done on every later open, see [`finish_v3`]).
+///
+/// Crash safety: before the commit the database is v2 and every plaintext
+/// file is intact; blobs written so far are unreferenced and swept after a
+/// later successful open. After the commit every blob the rows name exists.
+/// A `clips.enc` that fails to decrypt is set aside, not imported.
+fn to_v3(conn: &mut Connection, paths: &Paths, key: &DataKey) -> Result<(), String> {
+    let data_dir = &paths.data_dir;
+    let (key_id, _) = read_meta(conn)?;
+    let s = Sealer::new(*key, key_id, data_dir.join(BLOB_DIR));
+    let mut written: Vec<String> = Vec::new();
+
+    let res = (|| -> Result<(), String> {
+        // Environments and Categories by name, in name order.
+        // (id, category, environment, deleted_at)
+        type ItemRow = (String, Option<String>, Option<String>, Option<i64>);
+        let rows: Vec<ItemRow> = {
+            let mut stmt = conn
+                .prepare("SELECT id, category, environment, deleted_at FROM items ORDER BY rowid")
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(sql)?;
+            rows.collect::<Result<_, _>>().map_err(sql)?
+        };
+        let mut envs: std::collections::BTreeMap<String, String> = Default::default();
+        let mut cats: std::collections::BTreeMap<(String, String), String> = Default::default();
+        let mut placement: Vec<(String, String, String)> = Vec::new();
+        for (id, cat, env, deleted) in &rows {
+            if deleted.is_some() {
+                continue;
+            }
+            let env = env
+                .clone()
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or_else(|| "Personal".into());
+            let cat = cat
+                .clone()
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| crate::taxonomy::UNCATEGORIZED.into());
+            let env_id = envs
+                .entry(env.clone())
+                .or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                .clone();
+            let cat_id = cats
+                .entry((env, cat))
+                .or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                .clone();
+            placement.push((id.clone(), env_id, cat_id));
+        }
+
+        // Clipboard history and legacy plaintext files, as blobs.
+        let mut clips = Vec::new();
+        if let Some(json) = history::load_v2(data_dir, key, key_id)? {
+            for c in legacy::parse_clips(&json) {
+                clips.push(legacy::prepare_clip(&s, &c, None, &mut written)?);
+            }
+        }
+        let mut files = Vec::new();
+        for f in legacy::collect_files(&[
+            data_dir.join(LEGACY_STAGED_DIR),
+            paths.temp_dir.join(LEGACY_CLIP_DIR),
+        ]) {
+            let lf = legacy::prepare_file(&s, &f)?;
+            written.push(lf.blob_name.clone());
+            files.push(lf);
+        }
+        failpoint::hit(failpoint::MIGRATE3_AFTER_FILES).map_err(|e| e.to_string())?;
+
+        let tx = conn.transaction().map_err(sql)?;
+        tx.execute_batch(SCHEMA_V3).map_err(sql)?;
+        let now = now_ms();
+        for (pos, (name, id)) in envs.iter().enumerate() {
+            crate::taxonomy::insert_env(&s, &tx, id, name, pos as i64, now)?;
+        }
+        for ((env, name), id) in &cats {
+            crate::taxonomy::insert_category(&s, &tx, id, &envs[env], name, now)?;
+        }
+        tx.execute_batch(
+            "CREATE TEMP TABLE _placement(item_id TEXT PRIMARY KEY, env_id TEXT, cat_id TEXT);",
+        )
+        .map_err(sql)?;
+        {
+            let mut ins = tx
+                .prepare("INSERT INTO _placement VALUES (?1, ?2, ?3)")
+                .map_err(sql)?;
+            for (id, env_id, cat_id) in &placement {
+                ins.execute(params![id, env_id, cat_id]).map_err(sql)?;
+            }
+        }
+        tx.execute_batch(
+            "INSERT INTO items_v3 (id, kind, confidential, pinned, label, environment_id,                category_id, body, file_meta, blob_name, content_type, mime, size, created_at,                updated_at, last_used_at, use_count, deleted_at)              SELECT i.id, i.kind, i.confidential, i.pinned, i.label, p.env_id, p.cat_id, i.body,                i.file_meta, i.blob_name, i.content_type, i.mime, i.size, i.created_at,                i.updated_at, i.last_used_at, i.use_count, i.deleted_at              FROM items i LEFT JOIN _placement p ON p.item_id = i.id ORDER BY i.rowid;
+             DROP TABLE _placement;
+             DROP TABLE items;
+             ALTER TABLE items_v3 RENAME TO items;",
+        )
+        .map_err(sql)?;
+        tx.execute_batch(SCHEMA_V3_TRAY).map_err(sql)?;
+        let n = clips.len() as i64;
+        for (i, c) in clips.iter().enumerate() {
+            crate::clips::insert_clip(&s, &tx, c, n - i as i64)?;
+        }
+        for f in &files {
+            legacy::insert_file(&s, &tx, f)?;
+        }
+        tx.execute_batch("PRAGMA user_version = 3;").map_err(sql)?;
+        failpoint::hit(failpoint::MIGRATE3_BEFORE_COMMIT).map_err(|e| e.to_string())?;
+        tx.commit().map_err(sql)
+    })();
+
+    if let Err(e) = res {
+        if !failpoint::is_crash_msg(&e) {
+            s.delete_blobs(written.iter());
+        }
+        return Err(e);
+    }
+    failpoint::hit(failpoint::MIGRATE3_AFTER_COMMIT).map_err(|e| e.to_string())?;
+    finish_v3(paths);
+    Ok(())
+}
+
+/// Delete every file in the blobs folder that no live record references:
 /// blobs of deleted Items whose removal was interrupted, blobs written for an
 /// Item whose insert failed, v1 `.bin` blobs after the migration, and temp
 /// files of interrupted writes. Returns the count removed.

@@ -1,8 +1,10 @@
-// App preferences (client-side). Reactive via useSyncExternalStore. Applied where
-// relevant: motion config, density attribute, delete confirmation, reveal auto-hide,
-// launch environment.
+// App preferences, owned by core (encrypted). Applied where relevant: motion
+// config, density attribute, delete confirmation, reveal auto-hide, launch
+// environment, clipboard history. Every window reads the same values; a
+// change in one reaches the others through core's `settings` event.
 
-import { useSyncExternalStore } from "react";
+import { coreStore } from "./core-store";
+import { getSettings as fetchSettings, updateSettings } from "./ipc";
 
 export type Density = "comfortable" | "compact";
 
@@ -17,7 +19,7 @@ export type Settings = {
   clipboardHistory: boolean; // opt-in: capture copies into the tray's Clipboard lane
 };
 
-const DEFAULTS: Settings = {
+export const DEFAULT_SETTINGS: Settings = {
   confirmDelete: true,
   defaultEnvironment: null,
   reduceMotion: false,
@@ -28,59 +30,17 @@ const DEFAULTS: Settings = {
   clipboardHistory: false,
 };
 
-const KEY = "qb_settings_v1";
-
-let cache: Settings | null = null;
-const listeners = new Set<() => void>();
-
-function read(): Settings {
-  if (cache) return cache;
-  let value: Settings = { ...DEFAULTS };
-  try {
-    const parsed = JSON.parse(localStorage.getItem(KEY) || "{}");
-    if (parsed && typeof parsed === "object") value = { ...DEFAULTS, ...parsed };
-  } catch {
-    /* defaults */
-  }
-  cache = value;
-  return value;
-}
-
-function write(next: Settings): void {
-  cache = next;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(next));
-  } catch {
-    /* ignore */
-  }
-  listeners.forEach((l) => l());
-}
+export const settingsStore = coreStore<Settings>(DEFAULT_SETTINGS, fetchSettings, ["settings"]);
 
 export function getSettings(): Settings {
-  return read();
+  return settingsStore.get();
 }
 
 export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
-  write({ ...read(), [key]: value });
-}
-
-function subscribe(cb: () => void): () => void {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
+  settingsStore.set({ ...settingsStore.get(), [key]: value });
+  void updateSettings({ [key]: value } as Partial<Settings>).catch(() => void settingsStore.load());
 }
 
 export function useSettings(): Settings {
-  return useSyncExternalStore(subscribe, getSettings, getSettings);
-}
-
-// Cross-window sync — settings changed in one webview (tray/summon/main) take effect
-// in the others (e.g. enabling clipboard history from the tray reaches the capture
-// hook in the main window).
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (e) => {
-    if (e.key === KEY || e.key === null) {
-      cache = null;
-      listeners.forEach((l) => l());
-    }
-  });
+  return settingsStore.use();
 }
