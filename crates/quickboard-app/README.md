@@ -28,21 +28,31 @@ keychain service.
 ```sh
 cargo test -p quickboard-app      # Seam B tests + PNG snapshots in crates/quickboard-app/snapshots/
 Q=target/debug/quickboard
-echo '[{"t":0.05,"key":"items","wait_s":15}]' > wait.json   # core opens in the background
-$Q --demo --script wait.json --window summon --snap summon.png --tree summon.json
+# open Summon, then wait for the field (core opens in the background)
+echo '[{"t":0.3,"shortcut":"ctrl+alt+space"},{"t":0.35,"focus_key":"summon-query","wait_s":15,"ring":false}]' > open.json
+$Q --demo --script open.json --window summon --at 3 --scale 2 --snap summon.png --tree summon.json
 $Q --demo --list-windows                                    # main, summon, tray
 ```
 
 A script step `{"t":0.3,"shortcut":"ctrl+alt+space"}` fires the registered global shortcut.
+To wait for an element without tapping it, use `{"focus_key":"summon-query","wait_s":15,"ring":false}`.
+A step with only `"key"` taps it, which in Summon picks a row.
+`QUICKBOARD_MOTION=exact|canonical` (debug builds) picks the motion set (`motion::DEFAULT_SET`
+is canonical). The Summon parity tooling and results live in `docs/parity/m3-summon.md`.
 
 ## Layout
 
 | Module | What |
 |---|---|
 | `app` | builds the `rune::App`: board = primary window; `summon` and `tray` = shared windows over one `AppState`; shortcuts; menu-bar icon on `on_ready` |
-| `state` | `AppState`, `Board` snapshot, `Boot`, panel toggles, pick → copy → paste |
+| `state` | `AppState`, `Board` snapshot (items, clips, environments, appearance, settings), `Boot`, panel toggles, copy → paste |
+| `summon` | the Summon panel (M3): session state, keys, actions (paste, copy, save, stage, Touch ID); `summon::view` builds it |
+| `motion` | `MotionSet::{Exact, Canonical}`: catalog sites (`SUM-15`…) → Rune curves; reduced motion |
+| `style` | theme tokens → Rune (colours, text styles, shadows, Hugeicons) |
+| `placement` | where Summon (a third of the free height down, pointer's display) and the Tray show |
+| `thumbs` | 36 pt image thumbnails for Summon rows, decoded off the UI thread |
 | `core_link` | opens core on a Rune task; core events → `task::serve` → `AppHandle::update` |
-| `views` | placeholder views; keys `item-<id>`, `entry-<id>`, `clip-<id>` in every window |
+| `views` | placeholder board and Tray views; keys `item-<id>`, `entry-<id>`, `clip-<id>` |
 | `menu_bar` | tray icon + menu (Open Quickboard, Summon, Show Tray, Settings…, Open at Login, Quit) |
 | `paste` | waits for the previous app on Rune's timer thread, then sends ⌘V |
 | `platform` | `RunePasteboard` (all OSes), `macos` (paste host, Touch ID), `stub` (other OSes) |
