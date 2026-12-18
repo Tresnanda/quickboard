@@ -16,6 +16,7 @@ pub mod color;
 pub mod density;
 pub mod effects;
 pub mod font;
+pub mod motion;
 pub mod radius;
 pub mod shadow;
 pub mod space;
