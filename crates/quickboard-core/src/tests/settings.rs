@@ -43,6 +43,7 @@ fn patches_change_only_their_fields_and_persist_encrypted() {
     .unwrap();
     core.update_flags(FlagsPatch {
         onboarded: Some(true),
+        recovery_nudged: Some(true),
         ..Default::default()
     })
     .unwrap();
@@ -62,7 +63,8 @@ fn patches_change_only_their_fields_and_persist_encrypted() {
     );
     let cleared: ProfilePatch = serde_json::from_str(r#"{"status":null}"#).unwrap();
     assert_eq!(core.update_profile(cleared).unwrap().status, None);
-    assert!(core.flags().unwrap().onboarded);
+    let f = core.flags().unwrap();
+    assert!(f.onboarded && f.recovery_nudged && !f.welcomed);
     drop(core);
     let hits = find_plaintext(&env.data(), &[b"Ada Fixture", b"Work Zone", b"compact"]);
     assert!(hits.is_empty(), "{hits:?}");

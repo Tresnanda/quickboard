@@ -138,13 +138,15 @@ impl ProfilePatch {
     }
 }
 
-/// One-time UI flags (onboarding seen, welcome seen, Tray button discovered).
+/// One-time UI flags (onboarding seen, welcome seen, Tray button discovered,
+/// recovery-key nudge dismissed).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Flags {
     pub onboarded: bool,
     pub welcomed: bool,
     pub tray_seen: bool,
+    pub recovery_nudged: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, Default)]
@@ -153,6 +155,7 @@ pub struct FlagsPatch {
     pub onboarded: Option<bool>,
     pub welcomed: Option<bool>,
     pub tray_seen: Option<bool>,
+    pub recovery_nudged: Option<bool>,
 }
 
 impl FlagsPatch {
@@ -160,7 +163,7 @@ impl FlagsPatch {
         macro_rules! set {
             ($($f:ident),*) => { $(if let Some(v) = self.$f { f.$f = v; })* };
         }
-        set!(onboarded, welcomed, tray_seen);
+        set!(onboarded, welcomed, tray_seen, recovery_nudged);
     }
 }
 
