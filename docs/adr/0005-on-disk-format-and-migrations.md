@@ -17,6 +17,18 @@ migrations are numbered (schema `user_version`), run in a transaction, and are
 tested against v0.2.5 fixture data; a failed migration leaves old data
 untouched.
 
+Two refinements (2026-12-19):
+
+- **Quarantine, don't block.** A row or blob that can't be read during a
+  migration (almost certainly already unreadable before it) doesn't abort the
+  upgrade. Its raw data moves to `quarantine/` inside the data folder, the rest
+  migrates, and the app shows one notice. A failure of the migration itself
+  still leaves old data untouched.
+- **Snapshot retention.** The newest snapshot from a successful migration is
+  kept for 14 days, then deleted at the next launch. A snapshot from a failed
+  migration is never deleted automatically. (v0.2.5 snapshots hold plaintext
+  labels, so they shouldn't live forever.)
+
 Format v2 (shipped in v0.3.0, still on Tauri):
 
 - `meta` table with key id and a key-check value; a missing key with existing
