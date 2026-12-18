@@ -786,6 +786,32 @@ impl Core {
         self.tray_changed(r)
     }
 
+    /// Stage a file from disk (a drop from Finder) as an encrypted file entry,
+    /// streamed: its bytes are never held whole. The mime is guessed from the
+    /// name; an unknown one is stored as none.
+    pub fn tray_add_path(
+        &self,
+        path: &std::path::Path,
+        label: &str,
+        lane: Option<&str>,
+    ) -> Result<String, String> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mime = crate::mime::mime_guess_from_name(&name);
+        let mime = Some(mime.as_str()).filter(|m| *m != "application/octet-stream");
+        let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if file.metadata().map(|m| m.is_dir()).unwrap_or(false) {
+            return Err(format!("{} is a folder", path.display()));
+        }
+        let filename = crate::staging::safe_file_name(&name, "");
+        let r = self
+            .store()
+            .tray_add_file(label, &filename, mime, &mut file, lane, false);
+        self.tray_changed(r)
+    }
+
     /// Stage a clip on the Shelf (an image's bytes are copied, encrypted).
     pub fn tray_add_clip(
         &self,
