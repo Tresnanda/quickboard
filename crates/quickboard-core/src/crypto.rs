@@ -1,18 +1,43 @@
-//! AES-256-GCM authenticated encryption core.
+//! AES-256-GCM encryption, format v2 (ADR 0005).
 //!
-//! Layout of the on-disk/at-rest blob is `nonce (12 bytes) || ciphertext+tag`.
-//! GCM appends a 16-byte authentication tag to the ciphertext, so any tampering
-//! (including with the prepended nonce, which is fed in as the IV) causes
-//! `decrypt` to return an `Err` rather than silently producing garbage plaintext.
+//! Every field ciphertext is
+//!
+//! ```text
+//! magic "QBF" (3) | version 2 (1) | key_id (16) | nonce (12) | ciphertext+tag
+//! ```
+//!
+//! and is sealed with the AAD
+//!
+//! ```text
+//! magic | version | key_id | u32be len | item id | u32be len | field | confidential (1) | kind (1)
+//! ```
+//!
+//! so a ciphertext only opens in the row, field, confidential state and kind it
+//! was written for: flipping the `confidential` column, or swapping a body or
+//! blob between rows, fails authentication. Ciphertexts that belong to no Item
+//! (the key check, the Clipboard history file) use an empty item id and their
+//! own field name. Chunked blobs use the same binding; see [`crate::blobs`].
+//!
+//! v1 (`nonce || ciphertext+tag`, no header, no AAD) is still decrypted by
+//! [`v1_decrypt`], only so the migration can read v0.2.5 data.
 
 use aes_gcm::{
-    aead::{Aead, KeyInit},
+    aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Key, Nonce,
 };
 use rand::RngCore;
 
 /// A 256-bit (32-byte) symmetric data-encryption key.
 pub type DataKey = [u8; 32];
+
+/// The format version written into every header and bound into every AAD.
+pub const FORMAT_VERSION: u8 = 2;
+
+pub(crate) const NONCE_LEN: usize = 12;
+pub(crate) const TAG_LEN: usize = 16;
+const FIELD_MAGIC: [u8; 3] = *b"QBF";
+/// Length of a field header: magic, version, key id.
+const FIELD_HEADER_LEN: usize = 3 + 1 + KeyId::LEN;
 
 /// Generate a fresh random 256-bit key from the OS CSPRNG.
 pub fn new_key() -> DataKey {
@@ -21,51 +46,176 @@ pub fn new_key() -> DataKey {
     k
 }
 
-/// Encrypt `plaintext` under `key`, returning `nonce || ciphertext+tag`.
-///
-/// A fresh random 96-bit nonce is generated per call and prepended to the
-/// output. Returns `Err` if the underlying AEAD encryption fails.
-pub fn encrypt(key: &DataKey, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let mut nonce = [0u8; 12];
+/// A random id for one DEK, kept in `meta` and in every ciphertext header, so
+/// data encrypted under another key is recognised before decrypting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyId(pub [u8; 16]);
+
+impl KeyId {
+    pub const LEN: usize = 16;
+
+    pub fn random() -> Self {
+        let mut id = [0u8; Self::LEN];
+        rand::thread_rng().fill_bytes(&mut id);
+        KeyId(id)
+    }
+
+    pub fn from_slice(b: &[u8]) -> Option<Self> {
+        <[u8; 16]>::try_from(b).ok().map(KeyId)
+    }
+}
+
+/// The Item kind as bound into the AAD. `None` is for ciphertexts that belong
+/// to no Item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AadKind {
+    None = 0,
+    Text = 1,
+    File = 2,
+}
+
+/// What a ciphertext is bound to.
+#[derive(Clone, Copy, Debug)]
+pub struct Binding<'a> {
+    pub item_id: &'a str,
+    pub field: &'a str,
+    pub confidential: bool,
+    pub kind: AadKind,
+}
+
+impl<'a> Binding<'a> {
+    /// A field of an Item.
+    pub fn item(item_id: &'a str, field: &'a str, confidential: bool, kind: AadKind) -> Self {
+        Binding {
+            item_id,
+            field,
+            confidential,
+            kind,
+        }
+    }
+
+    /// A ciphertext that belongs to no Item, told apart by `field` alone.
+    pub fn standalone(field: &'a str) -> Self {
+        Binding {
+            item_id: "",
+            field,
+            confidential: false,
+            kind: AadKind::None,
+        }
+    }
+
+    /// Append the binding to an AAD under construction.
+    pub(crate) fn write_to(&self, aad: &mut Vec<u8>) {
+        aad.extend_from_slice(&(self.item_id.len() as u32).to_be_bytes());
+        aad.extend_from_slice(self.item_id.as_bytes());
+        aad.extend_from_slice(&(self.field.len() as u32).to_be_bytes());
+        aad.extend_from_slice(self.field.as_bytes());
+        aad.push(self.confidential as u8);
+        aad.push(self.kind as u8);
+    }
+}
+
+/// Field names bound into AADs.
+pub mod field {
+    pub const LABEL: &str = "label";
+    pub const BODY: &str = "body";
+    pub const FILE_META: &str = "file_meta";
+    pub const FILE: &str = "file";
+    pub const KEY_CHECK: &str = "key_check";
+    pub const CLIPS: &str = "clips";
+}
+
+pub(crate) fn cipher(key: &DataKey) -> Aes256Gcm {
+    Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key))
+}
+
+pub(crate) fn random_nonce() -> [u8; NONCE_LEN] {
+    let mut nonce = [0u8; NONCE_LEN];
     rand::thread_rng().fill_bytes(&mut nonce);
-    let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext)
-        .map_err(|e| e.to_string())?;
-    let mut out = nonce.to_vec();
+    nonce
+}
+
+fn field_header(key_id: KeyId) -> [u8; FIELD_HEADER_LEN] {
+    let mut h = [0u8; FIELD_HEADER_LEN];
+    h[..3].copy_from_slice(&FIELD_MAGIC);
+    h[3] = FORMAT_VERSION;
+    h[4..].copy_from_slice(&key_id.0);
+    h
+}
+
+fn field_aad(header: &[u8], binding: &Binding) -> Vec<u8> {
+    let mut aad = header.to_vec();
+    binding.write_to(&mut aad);
+    aad
+}
+
+/// Encrypt `plaintext` as a v2 field ciphertext bound to `binding`.
+pub fn seal(
+    key: &DataKey,
+    key_id: KeyId,
+    binding: &Binding,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, String> {
+    let header = field_header(key_id);
+    let nonce = random_nonce();
+    let ct = cipher(key)
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad: &field_aad(&header, binding),
+            },
+        )
+        .map_err(|e| format!("encryption failed: {e}"))?;
+    let mut out = Vec::with_capacity(FIELD_HEADER_LEN + NONCE_LEN + ct.len());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
     Ok(out)
 }
 
-/// Decrypt a `nonce || ciphertext+tag` blob produced by [`encrypt`].
-///
-/// Returns `Err` if the blob is too short or if GCM authentication fails
-/// (e.g. the ciphertext, tag, or nonce was tampered with, or the wrong key
-/// was supplied).
-pub fn decrypt(key: &DataKey, blob: &[u8]) -> Result<Vec<u8>, String> {
-    if blob.len() < 12 {
-        return Err("ciphertext too short: missing nonce".into());
+/// Decrypt a v2 field ciphertext. Fails when the header is not v2, names
+/// another key, or authentication fails (tampered bytes, or a binding other
+/// than the one it was sealed with).
+pub fn open(
+    key: &DataKey,
+    key_id: KeyId,
+    binding: &Binding,
+    blob: &[u8],
+) -> Result<Vec<u8>, String> {
+    if blob.len() < FIELD_HEADER_LEN + NONCE_LEN + TAG_LEN || blob[..3] != FIELD_MAGIC {
+        return Err(format!("{}: not a v2 ciphertext", binding.field));
     }
-    let (nonce, ct) = blob.split_at(12);
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    cipher
-        .decrypt(Nonce::from_slice(nonce), ct)
-        .map_err(|e| e.to_string())
+    if blob[3] != FORMAT_VERSION {
+        return Err(format!(
+            "{}: unsupported format version {}",
+            binding.field, blob[3]
+        ));
+    }
+    let (header, rest) = blob.split_at(FIELD_HEADER_LEN);
+    if header[4..] != key_id.0 {
+        return Err(format!("{}: encrypted under another key", binding.field));
+    }
+    let (nonce, ct) = rest.split_at(NONCE_LEN);
+    cipher(key)
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: ct,
+                aad: &field_aad(header, binding),
+            },
+        )
+        .map_err(|_| format!("{}: failed authentication", binding.field))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrip_and_tamper() {
-        let key = new_key();
-        let ct = encrypt(&key, b"sk-secret-value").unwrap();
-        assert_eq!(decrypt(&key, &ct).unwrap(), b"sk-secret-value");
-        // tampering the ciphertext must fail authentication
-        let mut bad = ct.clone();
-        let n = bad.len() - 1;
-        bad[n] ^= 0xff;
-        assert!(decrypt(&key, &bad).is_err());
+/// Decrypt a v1 (v0.2.5) `nonce || ciphertext+tag` blob. Read path for the
+/// migration only: nothing writes v1 any more.
+pub(crate) fn v1_decrypt(key: &DataKey, blob: &[u8]) -> Result<Vec<u8>, String> {
+    if blob.len() < NONCE_LEN + TAG_LEN {
+        return Err("v1 ciphertext too short".into());
     }
+    let (nonce, ct) = blob.split_at(NONCE_LEN);
+    cipher(key)
+        .decrypt(Nonce::from_slice(nonce), ct)
+        .map_err(|_| "v1 ciphertext failed authentication".to_string())
 }

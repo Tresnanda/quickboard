@@ -2,16 +2,21 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
+use zeroize::Zeroizing;
 
+use crate::blobs::BlobReader;
+use crate::crypto::new_key;
 use crate::gate::gate_confidential;
-use crate::keys;
+use crate::history;
+use crate::migrate::{self, DbError};
 use crate::mime::{ext_for_mime, mime_guess_from_name};
-use crate::model::Item;
+use crate::model::{FileInfo, Item};
 use crate::platform::{Authorizer, KeyError, KeyProvider};
 use crate::staging;
 use crate::store::Store;
@@ -20,6 +25,7 @@ use crate::store::Store;
 #[derive(Debug, Clone)]
 pub struct Paths {
     /// The app-data folder: `quickboard.db`, `blobs/`, `clips.enc`, `staged/`.
+    /// Migration snapshots go next to it, as `<name>.backup-v<from>-<ms>`.
     pub data_dir: PathBuf,
     /// The OS temp folder, home of `quickboard-drag/` and `quickboard-clip/`.
     pub temp_dir: PathBuf,
@@ -35,23 +41,66 @@ impl Paths {
     }
 }
 
-/// Opening the core failed. The app must not start on any of these.
+/// Opening the core failed. The app must not start on any of these, and none
+/// of them mints a key or changes existing data.
 #[derive(Debug)]
 pub enum OpenError {
-    /// The DEK could not be loaded (and was deliberately not re-minted).
+    /// The key provider failed (locked keychain, denied prompt, malformed
+    /// value). Nothing was read or written.
     Key(KeyError),
+    /// The key provider has no DEK, but the data folder holds data: the key
+    /// was lost, not a first run. No key was minted; restoring needs the old
+    /// key or (M1d) the recovery key.
+    Recovery,
+    /// The DEK does not open this data (key check failed). Nothing was written.
+    WrongKey,
     /// The data folder could not be created.
     DataDir(std::io::Error),
-    /// The SQLite store could not be opened or migrated.
+    /// The database could not be opened.
     Store(String),
+    /// A format migration failed. The data is as it was before (or, after a
+    /// crash past the commit, fully migrated); `backup` is the snapshot taken
+    /// before it started, if one was.
+    Migration {
+        from: i64,
+        to: i64,
+        message: String,
+        backup: Option<PathBuf>,
+    },
 }
 
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             OpenError::Key(e) => e.fmt(f),
-            OpenError::DataDir(e) => e.fmt(f),
+            OpenError::Recovery => f.write_str(
+                "Quickboard's encryption key is missing from the keychain, but this Mac \
+                 has Quickboard data. No new key was created and your data is untouched. \
+                 Restore the keychain entry (or use your recovery key, once available) and \
+                 reopen Quickboard.",
+            ),
+            OpenError::WrongKey => f.write_str(
+                "The encryption key in the keychain does not open your Quickboard data. \
+                 Nothing was changed.",
+            ),
+            OpenError::DataDir(e) => write!(f, "could not create the data folder: {e}"),
             OpenError::Store(m) => f.write_str(m),
+            OpenError::Migration {
+                from,
+                to,
+                message,
+                backup,
+            } => {
+                write!(
+                    f,
+                    "Upgrading your data (schema {from} to {to}) failed: {message}. \
+                     Your data was left as it was."
+                )?;
+                if let Some(b) = backup {
+                    write!(f, " A backup is at {}.", b.display())?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -61,6 +110,26 @@ impl std::error::Error for OpenError {}
 impl From<KeyError> for OpenError {
     fn from(e: KeyError) -> Self {
         OpenError::Key(e)
+    }
+}
+
+impl From<DbError> for OpenError {
+    fn from(e: DbError) -> Self {
+        match e {
+            DbError::WrongKey => OpenError::WrongKey,
+            DbError::Store(m) => OpenError::Store(m),
+            DbError::Migration {
+                from,
+                to,
+                message,
+                backup,
+            } => OpenError::Migration {
+                from,
+                to,
+                message,
+                backup,
+            },
+        }
     }
 }
 
@@ -81,17 +150,36 @@ pub struct Core {
 }
 
 impl Core {
-    /// Load the DEK through `keys` (minting one only on "no entry"), create the
-    /// data folder, and open `quickboard.db` inside it.
+    /// Open the data folder.
+    ///
+    /// 1. Look at the folder without writing: does it hold data?
+    /// 2. Load the DEK. Only when the provider reports "no entry" **and** the
+    ///    folder holds no data is a new DEK minted and stored; "no entry" with
+    ///    data is [`OpenError::Recovery`].
+    /// 3. Check the DEK against the data ([`OpenError::WrongKey`]), snapshot
+    ///    and migrate to the current format, finish interrupted file swaps.
+    /// 4. Sweep orphan blobs and temp files of interrupted writes.
     pub fn open(paths: Paths, keys: &dyn KeyProvider) -> Result<Core, OpenError> {
-        let key = keys::load_or_create(keys)?;
+        let had_data = migrate::has_data(&paths.data_dir).map_err(OpenError::Store)?;
+        let key = Zeroizing::new(match keys.load()? {
+            Some(k) => k,
+            None if had_data => return Err(OpenError::Recovery),
+            None => {
+                let k = new_key();
+                keys.store(&k)?;
+                k
+            }
+        });
         std::fs::create_dir_all(&paths.data_dir).map_err(OpenError::DataDir)?;
-        let db_path = paths.data_dir.join("quickboard.db");
-        let store = Store::open(&db_path.to_string_lossy(), key).map_err(OpenError::Store)?;
-        Ok(Core {
+        let (conn, key_id) = migrate::open_db(&paths.data_dir, &key, had_data)?;
+        let store = Store::new(conn, *key, key_id, paths.data_dir.join(migrate::BLOB_DIR));
+        let core = Core {
             store: Mutex::new(store),
             paths,
-        })
+        };
+        core.sweep_orphan_blobs().map_err(OpenError::Store)?;
+        migrate::sweep_history_temps(&core.paths.data_dir);
+        Ok(core)
     }
 
     pub fn paths(&self) -> &Paths {
@@ -136,8 +224,18 @@ impl Core {
         self.paths.temp_dir.join("quickboard-clip")
     }
 
+    /// Delete blob files no live Item references (an interrupted delete, a
+    /// failed insert, pre-migration blobs, temp files). Runs on open; returns
+    /// the count removed.
+    pub fn sweep_orphan_blobs(&self) -> Result<u32, String> {
+        let store = self.store();
+        let live = store.live_blob_names()?;
+        Ok(migrate::sweep_blobs(store.blob_dir(), &live))
+    }
+
     // --- Items -------------------------------------------------------------
 
+    /// Every live Item, without bodies. Timestamps are milliseconds.
     pub fn list_items(&self) -> Result<Vec<Item>, String> {
         self.store().list()
     }
@@ -154,8 +252,9 @@ impl Core {
             .add_text(label, category, environment, confidential, value)
     }
 
-    /// Read the file at `src_path` and store it as a file Item, named after its
-    /// basename with a mime guessed from the extension.
+    /// Stream the file at `src_path` into an encrypted blob and store it as a
+    /// file Item, named after its basename with a mime guessed from the
+    /// extension.
     pub fn add_file_item(
         &self,
         label: &str,
@@ -164,7 +263,7 @@ impl Core {
         confidential: bool,
         src_path: &str,
     ) -> Result<String, String> {
-        let bytes = std::fs::read(src_path).map_err(|e| e.to_string())?;
+        let mut src = File::open(src_path).map_err(|e| e.to_string())?;
         let filename = Path::new(src_path)
             .file_name()
             .and_then(|s| s.to_str())
@@ -178,11 +277,12 @@ impl Core {
             confidential,
             &filename,
             &mime,
-            &bytes,
+            &mut src,
         )
     }
 
-    /// Edit an Item's metadata; `value` re-encrypts the body of a text Item.
+    /// Edit an Item; `value` re-encrypts the body of a text Item. Changing the
+    /// confidential flag re-encrypts every field and the file blob.
     pub fn update_item(
         &self,
         id: &str,
@@ -192,16 +292,29 @@ impl Core {
         confidential: bool,
         value: Option<&str>,
     ) -> Result<(), String> {
-        self.store()
-            .update_item(id, label, category, environment, confidential, value)
+        let mut store = self.store();
+        let old_blob = store.update_item(id, label, category, environment, confidential, value)?;
+        if let Some(name) = old_blob {
+            // Committed; a failed delete leaves an orphan for the next sweep.
+            let _ = crate::blobs::delete(store.blob_dir(), &name);
+        }
+        Ok(())
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), String> {
         self.store().set_pinned(id, pinned)
     }
 
+    /// Delete an Item: tombstone the row (every ciphertext cleared), then,
+    /// once that has committed, remove its blob. A crash in between leaves an
+    /// orphan the startup sweep removes.
     pub fn delete_item(&self, id: &str) -> Result<(), String> {
-        self.store().delete(id)
+        let store = self.store();
+        if let Some(name) = store.delete(id)? {
+            crate::blobs::delete(store.blob_dir(), &name)
+                .map_err(|e| format!("item deleted, but its file could not be removed yet: {e}"))?;
+        }
+        Ok(())
     }
 
     pub fn set_environment(&self, id: &str, environment: &str) -> Result<(), String> {
@@ -246,43 +359,62 @@ impl Core {
         self.gated(id, auth, |s| s.get_text(id))
     }
 
+    /// Open a file Item as a decrypting stream. The reader holds no lock and
+    /// fails (rather than ending early) on tampered or truncated data.
+    pub fn open_file(
+        &self,
+        id: &str,
+        auth: &dyn Authorizer,
+    ) -> Result<(FileInfo, BlobReader), String> {
+        self.gated(id, auth, |s| s.open_file(id))
+    }
+
     /// A file Item's bytes as a `data:` URL, for in-app display (image covers).
     pub fn image_data_url(&self, id: &str, auth: &dyn Authorizer) -> Result<String, String> {
-        let (_filename, mime, bytes) = self.gated(id, auth, |s| s.read_file(id))?;
-        Ok(crate::files::to_data_url(&mime, &bytes))
+        let (info, bytes) = self.gated(id, auth, |s| s.read_file(id))?;
+        Ok(crate::files::to_data_url(&info.mime, &bytes))
     }
 
     /// The decoded bytes of an image file Item, for pasting. Errors with
     /// "item is not an image" for any other mime.
     pub fn read_image(&self, id: &str, auth: &dyn Authorizer) -> Result<Vec<u8>, String> {
-        let (_filename, mime, bytes) = self.gated(id, auth, |s| s.read_file(id))?;
-        if !mime.starts_with("image/") {
+        let (info, bytes) = self.gated(id, auth, |s| s.read_file(id))?;
+        if !info.mime.starts_with("image/") {
             return Err("item is not an image".to_string());
         }
         Ok(bytes)
     }
 
     /// Decrypt a file Item into `<temp>/quickboard-drag/<filename>` for
-    /// drag-out and return that path.
+    /// drag-out and return that path. Streams; never holds the whole file.
     pub fn file_to_temp(&self, id: &str, auth: &dyn Authorizer) -> Result<String, String> {
-        let (filename, bytes) = self.gated(id, auth, |s| s.read_file_bytes(id))?;
+        let (info, mut reader) = self.open_file(id, auth)?;
         let dir = self.drag_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let p = dir.join(filename);
-        std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+        let p = dir.join(&info.filename);
+        let res = File::create(&p).and_then(|mut f| std::io::copy(&mut reader, &mut f));
+        if let Err(e) = res {
+            let _ = std::fs::remove_file(&p);
+            return Err(format!("item {id}: {e}"));
+        }
         Ok(p.to_string_lossy().to_string())
     }
 
     // --- Clipboard history ---------------------------------------------------
 
-    /// Persist the Clipboard history buffer (a JSON array), encrypted.
+    /// Persist the Clipboard history buffer (a JSON array), encrypted. The
+    /// write is atomic: a crash leaves the previous buffer intact.
     pub fn save_clip_history(&self, json: &str) -> Result<(), String> {
-        self.store().save_clips(json)
+        let store = self.store();
+        history::save(&self.paths.data_dir, store.key(), store.key_id(), json)
     }
 
-    /// Load the Clipboard history buffer; `"[]"` when none was saved yet.
+    /// Load the Clipboard history buffer; `"[]"` when none was saved yet. A
+    /// file that fails to decrypt is moved aside to `clips.enc.corrupt-<ms>`
+    /// (never overwritten) and reported as an error.
     pub fn load_clip_history(&self) -> Result<String, String> {
-        self.store().load_clips()
+        let store = self.store();
+        history::load(&self.paths.data_dir, store.key(), store.key_id())
     }
 
     /// Stash a captured clipboard image (PNG) as
@@ -372,182 +504,5 @@ impl Core {
         // staged dir, so the subdir sweeper is the right tool.
         n += staging::sweep_dir(&self.clip_capture_dir(), &keep, TEMP_SWEEP_GRACE);
         n
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fakes::{FakeAuth, MemKeys};
-
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("qb-core-test-{tag}-{}", staging::now_nanos()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    fn open(tag: &str) -> (Core, PathBuf) {
-        let root = scratch(tag);
-        let paths = Paths {
-            data_dir: root.join("data"),
-            temp_dir: root.join("tmp"),
-        };
-        (Core::open(paths, &MemKeys::empty()).unwrap(), root)
-    }
-
-    #[test]
-    fn core_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Core>();
-    }
-
-    #[test]
-    fn open_creates_the_database_and_reopens_with_the_same_key() {
-        let root = scratch("reopen");
-        let keys = MemKeys::empty();
-        let paths = Paths {
-            data_dir: root.join("data"),
-            temp_dir: root.join("tmp"),
-        };
-        let id = {
-            let core = Core::open(paths.clone(), &keys).unwrap();
-            core.add_text_item("Note", "Home", "Personal", false, "hello")
-                .unwrap()
-        };
-        assert!(root.join("data").join("quickboard.db").exists());
-        let core = Core::open(paths, &keys).unwrap();
-        assert_eq!(
-            core.get_text_value(&id, &FakeAuth::allow()).unwrap(),
-            "hello"
-        );
-        assert_eq!(keys.store_calls(), 1);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn open_aborts_on_key_error_without_touching_disk() {
-        let root = scratch("keyerr");
-        let keys = MemKeys::failing(KeyError::Unavailable("keychain read failed: locked".into()));
-        let err = Core::open(Paths::new(root.join("data")), &keys)
-            .err()
-            .expect("open must fail");
-        assert!(matches!(err, OpenError::Key(_)));
-        assert_eq!(err.to_string(), "keychain read failed: locked");
-        assert!(!root.join("data").exists());
-        assert_eq!(keys.store_calls(), 0);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// A confidential item stored through Core reports confidential, so the
-    /// gate actually engages: without auth nothing is released.
-    #[test]
-    fn confidential_text_needs_auth() {
-        let (core, root) = open("gate-text");
-        let secret = core
-            .add_text_item("KTP number", "Identity", "Personal", true, "1234567890")
-            .unwrap();
-        let plain = core
-            .add_text_item("Nickname", "Personal", "Personal", false, "hi")
-            .unwrap();
-
-        let deny = FakeAuth::deny("biometric auth failed: UserCanceled");
-        assert_eq!(
-            core.get_text_value(&secret, &deny),
-            Err("biometric auth failed: UserCanceled".to_string())
-        );
-        assert_eq!(core.get_text_value(&plain, &deny).unwrap(), "hi");
-        assert_eq!(deny.calls(), 1); // only the confidential read prompted
-
-        let allow = FakeAuth::allow();
-        assert_eq!(core.get_text_value(&secret, &allow).unwrap(), "1234567890");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn file_egress_is_gated_and_writes_drag_temp() {
-        let (core, root) = open("gate-file");
-        let src = root.join("ktp.png");
-        std::fs::write(&src, b"PNGBYTES").unwrap();
-        let id = core
-            .add_file_item("KTP", "Identity", "Personal", true, &src.to_string_lossy())
-            .unwrap();
-
-        let deny = FakeAuth::deny("no");
-        assert!(core.file_to_temp(&id, &deny).is_err());
-        assert!(core.image_data_url(&id, &deny).is_err());
-        assert!(core.read_image(&id, &deny).is_err());
-        assert!(!root.join("tmp").join("quickboard-drag").exists());
-
-        let allow = FakeAuth::allow();
-        let p = core.file_to_temp(&id, &allow).unwrap();
-        assert_eq!(
-            Path::new(&p),
-            root.join("tmp").join("quickboard-drag").join("ktp.png")
-        );
-        assert_eq!(std::fs::read(&p).unwrap(), b"PNGBYTES");
-        assert_eq!(
-            core.image_data_url(&id, &allow).unwrap(),
-            crate::files::to_data_url("image/png", b"PNGBYTES")
-        );
-        assert_eq!(core.read_image(&id, &allow).unwrap(), b"PNGBYTES");
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn read_image_rejects_non_images() {
-        let (core, root) = open("notimg");
-        let src = root.join("doc.pdf");
-        std::fs::write(&src, b"%PDF").unwrap();
-        let id = core
-            .add_file_item("Doc", "Work", "Personal", false, &src.to_string_lossy())
-            .unwrap();
-        assert_eq!(
-            core.read_image(&id, &FakeAuth::allow()),
-            Err("item is not an image".to_string())
-        );
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn staging_writes_land_in_their_folders_and_sweeps_reclaim_them() {
-        let (core, root) = open("stage");
-        let staged = core
-            .stage_blob_file(&crate::files::to_data_url("image/png", b"P"), "shot")
-            .unwrap();
-        assert!(staged.starts_with(&*root.join("data").join("staged").to_string_lossy()));
-        assert!(staged.ends_with("shot.png"));
-
-        let persisted = core
-            .persist_staged_file(&staged, "copy", Some("image/jpeg"))
-            .unwrap();
-        assert!(persisted.ends_with("copy.jpg"));
-
-        let note = core.stage_text_file("Hello", "world").unwrap();
-        assert_eq!(
-            Path::new(&note),
-            root.join("tmp").join("quickboard-drag").join("Hello.txt")
-        );
-        let icon = core
-            .write_drag_icon(&crate::files::to_data_url("image/png", b"I"))
-            .unwrap();
-        assert!(icon.ends_with("drag-icon.png"));
-        let clip = core.write_clip_capture(b"PNG").unwrap();
-        assert!(clip.starts_with(&*root.join("tmp").join("quickboard-clip").to_string_lossy()));
-        assert!(clip.ends_with("clip.png"));
-
-        // Everything was just written, so the mtime grace spares it all.
-        assert_eq!(core.sweep_staged_files(vec![]), 0);
-        assert_eq!(core.sweep_temp_files(vec![]), 0);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn clip_history_round_trips() {
-        let (core, root) = open("clips");
-        assert_eq!(core.load_clip_history().unwrap(), "[]");
-        core.save_clip_history(r#"[{"id":"a"}]"#).unwrap();
-        assert_eq!(core.load_clip_history().unwrap(), r#"[{"id":"a"}]"#);
-        assert!(root.join("data").join("clips.enc").exists());
-        std::fs::remove_dir_all(&root).ok();
     }
 }

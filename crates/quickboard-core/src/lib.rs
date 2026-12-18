@@ -6,24 +6,31 @@
 //! [`platform`] (ADR 0004); this crate never depends on a UI framework or an OS
 //! API, and builds and tests on any platform.
 //!
-//! The lower layers (`store`, `blobs`, `crypto`) stay public while the format
-//! work in M1 is under way; apps should not call them directly.
+//! On-disk format v2 and its migrations are described in `migrate.rs`,
+//! `crypto.rs` and `blobs.rs` (ADR 0005). Storage is private: apps reach it
+//! only through [`Core`].
 
-pub mod blobs;
+mod blobs;
 pub mod clipboard;
 pub mod crypto;
+mod failpoint;
 pub mod files;
+mod fsutil;
 pub mod gate;
 mod handle;
-pub mod keys;
+mod history;
+mod migrate;
 pub mod mime;
 pub mod model;
 pub mod platform;
 pub mod staging;
-pub mod store;
+mod store;
 
 #[cfg(test)]
 mod fakes;
+#[cfg(test)]
+mod tests;
 
+pub use blobs::BlobReader;
 pub use handle::{Core, OpenError, Paths};
-pub use model::{Item, Kind};
+pub use model::{FileInfo, Item, Kind};

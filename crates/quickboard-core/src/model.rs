@@ -1,19 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-pub fn now_unix() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum Kind {
     Text,
     File,
 }
 
+/// One Item as the board lists it: everything but its body.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Item {
     pub id: String,
@@ -22,6 +15,7 @@ pub struct Item {
     pub category: String,
     pub confidential: bool,
     pub pinned: bool,
+    /// Milliseconds since the Unix epoch, like every timestamp in core.
     pub created_at: i64,
     pub updated_at: i64,
     pub last_used_at: i64,
@@ -29,7 +23,16 @@ pub struct Item {
     pub environment: String,
     /// File items only: the stored mime (e.g. "image/png"), surfaced so the UI can
     /// classify by the file's real type rather than its title. `None` for text items
-    /// and confidential files (whose metadata isn't bulk-decrypted on list).
+    /// and confidential files (whose mime is only kept encrypted).
     #[serde(default)]
     pub mime: Option<String>,
+}
+
+/// A file Item's metadata, decrypted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    pub filename: String,
+    pub mime: String,
+    /// Plaintext size in bytes.
+    pub size: u64,
 }

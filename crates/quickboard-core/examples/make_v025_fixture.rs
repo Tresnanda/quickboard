@@ -6,16 +6,139 @@
 //! cargo run -p quickboard-core --example make_v025_fixture -- crates/quickboard-core/tests/fixtures/v025
 //! ```
 //!
-//! The fixture was made with this example at the commit that added it, where
-//! `store::Store` was still the unchanged v0.2.5 code (no AAD, no header,
-//! seconds, plaintext labels). It writes `data/` (the app-data folder:
-//! `quickboard.db`, `blobs/<id>.bin`, `clips.enc`) and `manifest.json`, the
-//! expected plaintext the migration tests check against. File bytes are a
-//! deterministic pattern, see [`pattern`].
+//! The committed fixture was made by this example at the commit that added it
+//! (604efed), when it called the unchanged v0.2.5 `store::Store`. Format v2
+//! made that store private and v1 write-free, so the example now carries the
+//! v0.2.5 writes itself ([`V025Store`], a line-for-line copy of what
+//! `Store::open`, `add_text`, `add_file`, `set_pinned` and `save_clips` did:
+//! no AAD, no header, seconds, plaintext labels). It writes `data/` (the
+//! app-data folder: `quickboard.db`, `blobs/<id>.bin`, `clips.enc`) and
+//! `manifest.json`, the expected plaintext the migration tests check against.
+//! File bytes are a deterministic pattern, see [`pattern`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use quickboard_core::store::Store;
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use rand::RngCore;
+
+/// v1 encryption: `nonce (12) || ciphertext+tag`, no AAD.
+fn v1_encrypt(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let mut out = nonce.to_vec();
+    out.extend(
+        cipher
+            .encrypt(Nonce::from_slice(&nonce), plaintext)
+            .unwrap(),
+    );
+    out
+}
+
+/// The v0.2.5 store's write paths.
+struct V025Store {
+    conn: rusqlite::Connection,
+    key: [u8; 32],
+    data_dir: PathBuf,
+}
+
+impl V025Store {
+    fn open(db: &Path, key: [u8; 32]) -> Self {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS items(
+               id TEXT PRIMARY KEY, label TEXT, kind TEXT, category TEXT,
+               confidential INTEGER, pinned INTEGER, body BLOB,
+               created_at INTEGER, updated_at INTEGER, last_used_at INTEGER, use_count INTEGER,
+               environment TEXT NOT NULL DEFAULT 'Personal');",
+        )
+        .unwrap();
+        V025Store {
+            conn,
+            key,
+            data_dir: db.parent().unwrap().to_path_buf(),
+        }
+    }
+
+    fn insert(
+        &self,
+        kind: &str,
+        label: &str,
+        cat: &str,
+        env: &str,
+        conf: bool,
+        body: Vec<u8>,
+    ) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.conn
+            .execute(
+                "INSERT INTO items (id,label,kind,category,confidential,pinned,body,created_at,updated_at,last_used_at,use_count,environment) \
+                 VALUES(?1,?2,?3,?4,?5,0,?6,0,0,0,0,?7)",
+                rusqlite::params![id, label, kind, cat, conf as i64, body, env],
+            )
+            .unwrap();
+        id
+    }
+
+    fn add_text(&self, label: &str, cat: &str, env: &str, conf: bool, value: &str) -> String {
+        self.insert(
+            "Text",
+            label,
+            cat,
+            env,
+            conf,
+            v1_encrypt(&self.key, value.as_bytes()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_file(
+        &self,
+        label: &str,
+        cat: &str,
+        env: &str,
+        conf: bool,
+        filename: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> String {
+        let meta = serde_json::json!({ "filename": filename, "mime": mime, "size": bytes.len() });
+        let id = self.insert(
+            "File",
+            label,
+            cat,
+            env,
+            conf,
+            v1_encrypt(&self.key, meta.to_string().as_bytes()),
+        );
+        let blobs = self.data_dir.join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(
+            blobs.join(format!("{id}.bin")),
+            v1_encrypt(&self.key, bytes),
+        )
+        .unwrap();
+        id
+    }
+
+    fn set_pinned(&self, id: &str, pinned: bool) {
+        self.conn
+            .execute(
+                "UPDATE items SET pinned=?1 WHERE id=?2",
+                rusqlite::params![pinned as i64, id],
+            )
+            .unwrap();
+    }
+
+    fn save_clips(&self, json: &str) {
+        std::fs::write(
+            self.data_dir.join("clips.enc"),
+            v1_encrypt(&self.key, json.as_bytes()),
+        )
+        .unwrap();
+    }
+}
 
 /// The known test DEK every fixture ciphertext is encrypted under.
 const FIXTURE_KEY: [u8; 32] = *b"quickboard-v0.2.5-fixture-key-32";
@@ -180,37 +303,33 @@ fn main() {
     std::fs::create_dir_all(&data).unwrap();
     let db = data.join("quickboard.db");
 
-    let store = Store::open(&db.to_string_lossy(), FIXTURE_KEY).unwrap();
+    let store = V025Store::open(&db, FIXTURE_KEY);
     let mut manifest_items = Vec::new();
     let mut ids = Vec::new();
     for s in specs() {
         let id = match &s.body {
-            Body::Text(v) => store
-                .add_text(s.label, s.category, s.environment, s.confidential, v)
-                .unwrap(),
+            Body::Text(v) => store.add_text(s.label, s.category, s.environment, s.confidential, v),
             Body::File {
                 filename,
                 mime,
                 seed,
                 size,
-            } => store
-                .add_file(
-                    s.label,
-                    s.category,
-                    s.environment,
-                    s.confidential,
-                    filename,
-                    mime,
-                    &pattern(*seed, *size),
-                )
-                .unwrap(),
+            } => store.add_file(
+                s.label,
+                s.category,
+                s.environment,
+                s.confidential,
+                filename,
+                mime,
+                &pattern(*seed, *size),
+            ),
         };
         if s.pinned {
-            store.set_pinned(&id, true).unwrap();
+            store.set_pinned(&id, true);
         }
         ids.push(id);
     }
-    store.save_clips(CLIPS_JSON).unwrap();
+    store.save_clips(CLIPS_JSON);
     drop(store);
 
     // Pin the timestamps (seconds, as v0.2.5 stored them) so the fixture is

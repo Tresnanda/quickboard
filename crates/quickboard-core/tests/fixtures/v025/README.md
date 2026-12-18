@@ -13,6 +13,7 @@ format-v2 migration tests (spec #7, ADR 0005).
 - The DEK is the 32 ASCII bytes `quickboard-v0.2.5-fixture-key-32` (also in
   the manifest's `key`).
 
-Made with `examples/make_v025_fixture.rs` while `store::Store` was still the
-unchanged v0.2.5 code (the commit that added this folder). Never regenerate it
-with a later format: it must stay what a v0.2.5 install wrote.
+Made with `examples/make_v025_fixture.rs` (commit 604efed) while it called the
+unchanged v0.2.5 `store::Store`; the example now carries those v0.2.5 writes
+itself, since format v2 made the store private. Never regenerate the fixture
+casually: it must stay what a v0.2.5 install wrote.

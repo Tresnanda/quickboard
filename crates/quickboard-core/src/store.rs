@@ -1,149 +1,181 @@
+//! The Item store over the format-v2 schema (see [`crate::migrate`]).
+//!
+//! Plaintext columns are ids, timestamps (milliseconds), flags, sizes and
+//! kinds; the label, the text body and the file metadata are v2 ciphertexts
+//! bound to their row. Category and Environment names stay plaintext until
+//! M1c moves them into their own encrypted tables.
+//!
+//! A deleted Item is a tombstone: `deleted_at` is set and every ciphertext and
+//! name is cleared. Its blob is removed by the caller after the commit.
+
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
+use zeroize::Zeroizing;
 
-use crate::crypto::{decrypt, encrypt, DataKey};
-use crate::model::{now_unix, Item, Kind};
+use crate::blobs::{self, BlobReader};
+use crate::crypto::{field, open, seal, AadKind, Binding, DataKey, KeyId};
+use crate::fsutil::now_ms;
+use crate::model::{FileInfo, Item, Kind};
 
-pub struct Store {
+pub(crate) struct Store {
     conn: Connection,
-    key: DataKey,
+    key: Zeroizing<DataKey>,
+    key_id: KeyId,
     blob_dir: PathBuf,
-    // Encrypted clipboard-history buffer, one file next to the DB. Kept off the
-    // webview's plaintext localStorage — it's the app's most sensitive data class.
-    clips_path: PathBuf,
+}
+
+fn sql(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+fn kind_of(s: &str) -> Kind {
+    if s == "File" {
+        Kind::File
+    } else {
+        Kind::Text
+    }
+}
+
+pub(crate) fn aad_kind(kind: &Kind) -> AadKind {
+    match kind {
+        Kind::Text => AadKind::Text,
+        Kind::File => AadKind::File,
+    }
+}
+
+/// The content-type hint stored for a non-confidential file.
+pub(crate) fn file_content_type(mime: &str) -> &'static str {
+    if mime.starts_with("image/") {
+        "image"
+    } else {
+        "file"
+    }
+}
+
+/// The encrypted `file_meta` field: what the plaintext columns may not hold.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct FileMeta {
+    pub filename: String,
+    pub mime: String,
+}
+
+/// One row as needed to re-encrypt it.
+struct Row {
+    kind: Kind,
+    confidential: bool,
+    body: Option<Vec<u8>>,
+    file_meta: Option<Vec<u8>>,
+    blob_name: Option<String>,
 }
 
 impl Store {
-    pub fn open_in_memory(key: DataKey) -> Result<Self, String> {
-        // Derive a unique temp dir so parallel tests don't collide.
-        let blob_dir = std::env::temp_dir().join(format!("qb-blobs-{}", uuid::Uuid::new_v4()));
-        // Keep the clips file inside the unique dir so parallel tests stay isolated.
-        let clips_path = blob_dir.join("clips.enc");
-        Self::init(
-            Connection::open_in_memory().map_err(|e| e.to_string())?,
-            key,
-            blob_dir,
-            clips_path,
-        )
-    }
-
-    pub fn open(path: &str, key: DataKey) -> Result<Self, String> {
-        // Derive blob_dir as a sibling "blobs" directory next to the db file, and the
-        // clips buffer as a sibling file in the same app-data dir.
-        let data_dir = Path::new(path)
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        let blob_dir = data_dir.join("blobs");
-        let clips_path = data_dir.join("clips.enc");
-        Self::init(
-            Connection::open(path).map_err(|e| e.to_string())?,
-            key,
-            blob_dir,
-            clips_path,
-        )
-    }
-
-    fn init(
-        conn: Connection,
-        key: DataKey,
-        blob_dir: PathBuf,
-        clips_path: PathBuf,
-    ) -> Result<Self, String> {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS items(
-               id TEXT PRIMARY KEY, label TEXT, kind TEXT, category TEXT,
-               confidential INTEGER, pinned INTEGER, body BLOB,
-               created_at INTEGER, updated_at INTEGER, last_used_at INTEGER, use_count INTEGER,
-               environment TEXT NOT NULL DEFAULT 'Personal');",
-        )
-        .map_err(|e| e.to_string())?;
-        // Migration: add `environment` to pre-existing tables; existing rows default to Personal.
-        let has_env: bool = conn
-            .prepare("SELECT 1 FROM pragma_table_info('items') WHERE name='environment'")
-            .and_then(|mut s| s.exists([]))
-            .map_err(|e| e.to_string())?;
-        if !has_env {
-            conn.execute(
-                "ALTER TABLE items ADD COLUMN environment TEXT NOT NULL DEFAULT 'Personal'",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        Ok(Self {
+    pub(crate) fn new(conn: Connection, key: DataKey, key_id: KeyId, blob_dir: PathBuf) -> Self {
+        Store {
             conn,
-            key,
+            key: Zeroizing::new(key),
+            key_id,
             blob_dir,
-            clips_path,
-        })
-    }
-
-    /// Persist the clipboard-history buffer (a JSON array) encrypted under the DEK.
-    /// The whole buffer is re-encrypted with a fresh nonce on each save.
-    pub fn save_clips(&self, json: &str) -> Result<(), String> {
-        if let Some(parent) = self.clips_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let blob = encrypt(&self.key, json.as_bytes())?;
-        std::fs::write(&self.clips_path, blob).map_err(|e| e.to_string())
     }
 
-    /// Load + decrypt the clipboard-history buffer. Returns `"[]"` when no file
-    /// exists yet (fresh install / history never enabled). A decrypt failure
-    /// (tampering / wrong key) surfaces as `Err` so callers can degrade to empty.
-    pub fn load_clips(&self) -> Result<String, String> {
-        let blob = match std::fs::read(&self.clips_path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("[]".to_string()),
-            Err(e) => return Err(e.to_string()),
-        };
-        let pt = decrypt(&self.key, &blob)?;
-        String::from_utf8(pt).map_err(|e| e.to_string())
+    pub(crate) fn key(&self) -> &DataKey {
+        &self.key
     }
 
-    pub fn add_text(
+    pub(crate) fn key_id(&self) -> KeyId {
+        self.key_id
+    }
+
+    pub(crate) fn blob_dir(&self) -> &Path {
+        &self.blob_dir
+    }
+
+    fn seal(&self, b: &Binding, pt: &[u8]) -> Result<Vec<u8>, String> {
+        seal(&self.key, self.key_id, b, pt)
+    }
+
+    fn open(&self, b: &Binding, ct: &[u8]) -> Result<Vec<u8>, String> {
+        open(&self.key, self.key_id, b, ct).map_err(|e| format!("item {}: {e}", b.item_id))
+    }
+
+    fn row(&self, id: &str) -> Result<Row, String> {
+        self.conn
+            .query_row(
+                "SELECT kind, confidential, body, file_meta, blob_name FROM items \
+                 WHERE id=?1 AND deleted_at IS NULL",
+                [id],
+                |r| {
+                    Ok(Row {
+                        kind: kind_of(&r.get::<_, String>(0)?),
+                        confidential: r.get::<_, i64>(1)? != 0,
+                        body: r.get(2)?,
+                        file_meta: r.get(3)?,
+                        blob_name: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql)?
+            .ok_or_else(|| format!("item {id} not found"))
+    }
+
+    fn decrypt_field(
         &self,
-        label: &str,
-        category: &str,
-        environment: &str,
-        confidential: bool,
-        value: &str,
-    ) -> Result<String, String> {
-        self.add_text_at(
-            label,
-            category,
-            environment,
-            confidential,
-            value,
-            now_unix(),
+        id: &str,
+        row: &Row,
+        name: &str,
+        ct: &Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, String> {
+        let ct = ct
+            .as_deref()
+            .ok_or_else(|| format!("item {id}: no {name}"))?;
+        self.open(
+            &Binding::item(id, name, row.confidential, aad_kind(&row.kind)),
+            ct,
         )
     }
 
-    pub fn add_text_at(
+    pub(crate) fn add_text(
         &self,
         label: &str,
         category: &str,
         environment: &str,
         confidential: bool,
         value: &str,
-        now: i64,
     ) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        let body = encrypt(&self.key, value.as_bytes())?;
+        let b = |f| Binding::item(&id, f, confidential, AadKind::Text);
+        let label_ct = self.seal(&b(field::LABEL), label.as_bytes())?;
+        let body_ct = self.seal(&b(field::BODY), value.as_bytes())?;
+        let now = now_ms();
         self.conn
             .execute(
-                "INSERT INTO items (id,label,kind,category,confidential,pinned,body,created_at,updated_at,last_used_at,use_count,environment) \
-                 VALUES(?1,?2,'Text',?3,?4,0,?5,?6,?6,?6,0,?7)",
-                rusqlite::params![id, label, category, confidential as i64, body, now, environment],
+                "INSERT INTO items (id, kind, confidential, pinned, label, category, environment, body, \
+                 size, created_at, updated_at, last_used_at, use_count) \
+                 VALUES (?1, 'Text', ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8, 0)",
+                params![
+                    id,
+                    confidential as i64,
+                    label_ct,
+                    category,
+                    environment,
+                    body_ct,
+                    value.len() as i64,
+                    now
+                ],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(sql)?;
         Ok(id)
     }
 
-    // Moved verbatim from the Tauri crate; M1b reshapes the Item API.
+    /// Store `src` as a file Item. The blob is written first under a fresh
+    /// name; if the row can't be inserted it is removed again (and a crash in
+    /// between leaves an orphan the startup sweep reclaims).
     #[allow(clippy::too_many_arguments)]
-    pub fn add_file(
+    pub(crate) fn add_file(
         &self,
         label: &str,
         category: &str,
@@ -151,447 +183,413 @@ impl Store {
         confidential: bool,
         filename: &str,
         mime: &str,
-        bytes: &[u8],
+        src: &mut dyn Read,
     ) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        crate::blobs::write_blob(&self.blob_dir, self.key, &id, bytes)?;
-        let meta = serde_json::json!({ "filename": filename, "mime": mime, "size": bytes.len() });
-        let body = crate::crypto::encrypt(&self.key, meta.to_string().as_bytes())?;
-        let now = crate::model::now_unix();
-        self.conn.execute(
-            "INSERT INTO items (id,label,kind,category,confidential,pinned,body,created_at,updated_at,last_used_at,use_count,environment) \
-             VALUES(?1,?2,'File',?3,?4,0,?5,?6,?6,?6,0,?7)",
-            rusqlite::params![id, label, category, confidential as i64, body, now, environment],
-        ).map_err(|e| e.to_string())?;
+        let b = |f| Binding::item(&id, f, confidential, AadKind::File);
+        let blob_name = blobs::new_name();
+        let size = blobs::write(
+            &self.blob_dir,
+            &blob_name,
+            &self.key,
+            self.key_id,
+            &b(field::FILE),
+            src,
+        )?;
+        let res = (|| {
+            let meta = serde_json::to_vec(&FileMeta {
+                filename: filename.to_string(),
+                mime: mime.to_string(),
+            })
+            .map_err(|e| e.to_string())?;
+            let label_ct = self.seal(&b(field::LABEL), label.as_bytes())?;
+            let meta_ct = self.seal(&b(field::FILE_META), &meta)?;
+            let (mime_col, ct_col) = if confidential {
+                (None, None)
+            } else {
+                (Some(mime), Some(file_content_type(mime)))
+            };
+            let now = now_ms();
+            self.conn
+                .execute(
+                    "INSERT INTO items (id, kind, confidential, pinned, label, category, environment, \
+                     file_meta, blob_name, content_type, mime, size, created_at, updated_at, \
+                     last_used_at, use_count) \
+                     VALUES (?1, 'File', ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?11, 0)",
+                    params![
+                        id,
+                        confidential as i64,
+                        label_ct,
+                        category,
+                        environment,
+                        meta_ct,
+                        blob_name,
+                        ct_col,
+                        mime_col,
+                        size as i64,
+                        now
+                    ],
+                )
+                .map_err(sql)
+        })();
+        if let Err(e) = res {
+            let _ = blobs::delete(&self.blob_dir, &blob_name);
+            return Err(e);
+        }
         Ok(id)
     }
 
-    pub fn read_file_bytes(&self, id: &str) -> Result<(String, Vec<u8>), String> {
-        let body: Vec<u8> = self
+    /// A file Item's metadata.
+    pub(crate) fn file_info(&self, id: &str) -> Result<FileInfo, String> {
+        let row = self.row(id)?;
+        if row.kind != Kind::File {
+            return Err(format!("item {id} is not a file"));
+        }
+        let meta: FileMeta = serde_json::from_slice(&self.decrypt_field(
+            id,
+            &row,
+            field::FILE_META,
+            &row.file_meta,
+        )?)
+        .map_err(|e| format!("item {id}: bad file metadata: {e}"))?;
+        let size: i64 = self
             .conn
-            .query_row("SELECT body FROM items WHERE id=?1", [id], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        let meta: serde_json::Value =
-            serde_json::from_slice(&crate::crypto::decrypt(&self.key, &body)?)
-                .map_err(|e| e.to_string())?;
-        let filename = meta["filename"].as_str().unwrap_or("file").to_string();
-        Ok((
-            filename,
-            crate::blobs::read_blob(&self.blob_dir, self.key, id)?,
-        ))
+            .query_row("SELECT size FROM items WHERE id=?1", [id], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .map_err(sql)?
+            .unwrap_or(0);
+        Ok(FileInfo {
+            filename: meta.filename,
+            mime: meta.mime,
+            size: size as u64,
+        })
     }
 
-    /// Read a file's mime + decrypted bytes — for in-app display (image covers).
-    pub fn read_file(&self, id: &str) -> Result<(String, String, Vec<u8>), String> {
-        let body: Vec<u8> = self
-            .conn
-            .query_row("SELECT body FROM items WHERE id=?1", [id], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        let meta: serde_json::Value =
-            serde_json::from_slice(&crate::crypto::decrypt(&self.key, &body)?)
-                .map_err(|e| e.to_string())?;
-        let filename = meta["filename"].as_str().unwrap_or("file").to_string();
-        let mime = meta["mime"]
-            .as_str()
-            .unwrap_or("application/octet-stream")
-            .to_string();
-        Ok((
-            filename,
-            mime,
-            crate::blobs::read_blob(&self.blob_dir, self.key, id)?,
-        ))
+    /// Open a file Item's bytes as a decrypting stream.
+    pub(crate) fn open_file(&self, id: &str) -> Result<(FileInfo, BlobReader), String> {
+        let info = self.file_info(id)?;
+        let row = self.row(id)?;
+        let name = row
+            .blob_name
+            .as_deref()
+            .ok_or_else(|| format!("item {id} has no file"))?;
+        let reader = BlobReader::open(
+            &self.blob_dir,
+            name,
+            &self.key,
+            self.key_id,
+            &Binding::item(id, field::FILE, row.confidential, AadKind::File),
+        )?;
+        Ok((info, reader))
     }
 
-    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE items SET pinned=?1, updated_at=?2 WHERE id=?3",
-                rusqlite::params![pinned as i64, now_unix(), id],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
+    /// A file Item's metadata and whole decrypted bytes.
+    pub(crate) fn read_file(&self, id: &str) -> Result<(FileInfo, Vec<u8>), String> {
+        let (info, mut reader) = self.open_file(id)?;
+        let mut bytes = Vec::with_capacity(info.size as usize);
+        reader
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("item {id}: {e}"))?;
+        Ok((info, bytes))
     }
 
-    pub fn delete(&self, id: &str) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM items WHERE id=?1", [id])
-            .map_err(|e| e.to_string())?;
-        Ok(())
+    pub(crate) fn get_text(&self, id: &str) -> Result<String, String> {
+        let row = self.row(id)?;
+        if row.kind != Kind::Text {
+            return Err(format!("item {id} is not text"));
+        }
+        let pt = self.decrypt_field(id, &row, field::BODY, &row.body)?;
+        String::from_utf8(pt).map_err(|e| e.to_string())
     }
 
-    pub fn touch_used(&self, id: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE items SET last_used_at=?1, use_count=use_count+1 WHERE id=?2",
-                rusqlite::params![now_unix(), id],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
+    /// Whether a live Item is Confidential: the cheap lookup that decides if
+    /// the gate must run before its body is read.
+    pub(crate) fn is_confidential(&self, id: &str) -> Result<bool, String> {
+        Ok(self.row(id)?.confidential)
     }
 
-    pub fn list(&self) -> Result<Vec<Item>, String> {
+    pub(crate) fn list(&self) -> Result<Vec<Item>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id,label,kind,category,confidential,pinned,created_at,updated_at,last_used_at,use_count,environment,body FROM items",
+                "SELECT id, kind, confidential, pinned, label, category, environment, mime, \
+                 created_at, updated_at, last_used_at, use_count \
+                 FROM items WHERE deleted_at IS NULL",
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(sql)?;
         let rows = stmt
             .query_map([], |r| {
-                let kind_str: String = r.get(2)?;
-                let kind = if kind_str == "File" {
-                    Kind::File
-                } else {
-                    Kind::Text
-                };
-                let body: Vec<u8> = r.get(11)?;
                 Ok((
+                    r.get::<_, Option<Vec<u8>>>(4)?,
                     Item {
                         id: r.get(0)?,
-                        label: r.get(1)?,
-                        kind,
-                        category: r.get(3)?,
-                        confidential: r.get::<_, i64>(4)? != 0,
-                        pinned: r.get::<_, i64>(5)? != 0,
-                        created_at: r.get(6)?,
-                        updated_at: r.get(7)?,
-                        last_used_at: r.get(8)?,
-                        use_count: r.get(9)?,
-                        environment: r.get(10)?,
-                        mime: None,
+                        kind: kind_of(&r.get::<_, String>(1)?),
+                        confidential: r.get::<_, i64>(2)? != 0,
+                        pinned: r.get::<_, i64>(3)? != 0,
+                        label: String::new(),
+                        category: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                        environment: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                        mime: r.get(7)?,
+                        created_at: r.get(8)?,
+                        updated_at: r.get(9)?,
+                        last_used_at: r.get(10)?,
+                        use_count: r.get(11)?,
                     },
-                    body,
                 ))
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(sql)?;
         let mut items = Vec::new();
         for row in rows {
-            let (mut item, body) = row.map_err(|e| e.to_string())?;
-            // Surface the stored mime for non-confidential files so the UI can classify
-            // images by their real type, not just the title's extension. The file's
-            // metadata (filename/mime/size) lives in the encrypted `body`; confidential
-            // metas are left alone (not bulk-decrypted) and fall back to other signals.
-            if item.kind == Kind::File && !item.confidential {
-                if let Ok(pt) = crate::crypto::decrypt(&self.key, &body) {
-                    if let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&pt) {
-                        item.mime = meta["mime"].as_str().map(|s| s.to_string());
-                    }
-                }
-            }
+            let (label_ct, mut item) = row.map_err(sql)?;
+            let ct = label_ct.ok_or_else(|| format!("item {}: no label", item.id))?;
+            let b = Binding::item(
+                &item.id,
+                field::LABEL,
+                item.confidential,
+                aad_kind(&item.kind),
+            );
+            item.label = String::from_utf8(self.open(&b, &ct)?).map_err(|e| e.to_string())?;
             items.push(item);
         }
         Ok(items)
     }
 
-    pub fn get_text(&self, id: &str) -> Result<String, String> {
-        let body: Vec<u8> = self
-            .conn
-            .query_row("SELECT body FROM items WHERE id=?1", [id], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        let pt = decrypt(&self.key, &body)?;
-        String::from_utf8(pt).map_err(|e| e.to_string())
+    pub(crate) fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), String> {
+        self.update_live(
+            "UPDATE items SET pinned=?1, updated_at=?2 WHERE id=?3 AND deleted_at IS NULL",
+            params![pinned as i64, now_ms(), id],
+        )
     }
 
-    /// Whether an item is flagged confidential — a cheap metadata lookup used to
-    /// decide if a Touch ID gate is required before decrypting / releasing it.
-    pub fn is_confidential(&self, id: &str) -> Result<bool, String> {
-        self.conn
-            .query_row("SELECT confidential FROM items WHERE id=?1", [id], |r| {
-                r.get::<_, i64>(0)
-            })
-            .map(|v| v != 0)
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn list_categories(&self) -> Result<Vec<String>, String> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT DISTINCT category FROM items ORDER BY category")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
-    }
-
-    pub fn list_environments(&self) -> Result<Vec<String>, String> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT DISTINCT environment FROM items ORDER BY environment")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
-    }
-
-    pub fn set_environment(&self, id: &str, environment: &str) -> Result<(), String> {
+    /// Tombstone `id` and return its blob name, which the caller deletes after
+    /// this commit.
+    pub(crate) fn delete(&self, id: &str) -> Result<Option<String>, String> {
+        let row = self.row(id)?;
+        let now = now_ms();
         self.conn
             .execute(
-                "UPDATE items SET environment=?1, updated_at=?2 WHERE id=?3",
-                rusqlite::params![environment, now_unix(), id],
+                "UPDATE items SET deleted_at=?1, updated_at=?1, label=NULL, body=NULL, file_meta=NULL, \
+                 blob_name=NULL, content_type=NULL, mime=NULL, size=NULL, category=NULL, \
+                 environment=NULL WHERE id=?2",
+                params![now, id],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(sql)?;
+        Ok(row.blob_name)
+    }
+
+    /// Names of every blob a live Item references.
+    pub(crate) fn live_blob_names(&self) -> Result<HashSet<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT blob_name FROM items WHERE deleted_at IS NULL AND blob_name IS NOT NULL",
+            )
+            .map_err(sql)?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?;
+        Ok(names)
+    }
+
+    pub(crate) fn list_categories(&self) -> Result<Vec<String>, String> {
+        self.strings(
+            "SELECT DISTINCT category FROM items WHERE deleted_at IS NULL ORDER BY category",
+        )
+    }
+
+    pub(crate) fn list_environments(&self) -> Result<Vec<String>, String> {
+        self.strings(
+            "SELECT DISTINCT environment FROM items WHERE deleted_at IS NULL ORDER BY environment",
+        )
+    }
+
+    fn strings(&self, q: &str) -> Result<Vec<String>, String> {
+        let mut stmt = self.conn.prepare(q).map_err(sql)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    fn update_live(&self, q: &str, p: impl rusqlite::Params) -> Result<(), String> {
+        self.conn.execute(q, p).map_err(sql)?;
         Ok(())
     }
 
-    /// Edit an item's metadata; `value` re-encrypts the body for text items
-    /// (pass None for files / to leave the body unchanged).
-    pub fn update_item(
-        &self,
+    pub(crate) fn set_environment(&self, id: &str, environment: &str) -> Result<(), String> {
+        self.update_live(
+            "UPDATE items SET environment=?1, updated_at=?2 WHERE id=?3 AND deleted_at IS NULL",
+            params![environment, now_ms(), id],
+        )
+    }
+
+    /// Edit an Item. `value` replaces a text Item's body (ignored for files).
+    ///
+    /// Every ciphertext is bound to the confidential flag, so changing it
+    /// re-encrypts the label, body or file metadata, and the blob. A new blob
+    /// is written under a new name and swapped in by the commit; the caller
+    /// deletes the returned old blob name afterwards.
+    pub(crate) fn update_item(
+        &mut self,
         id: &str,
         label: &str,
         category: &str,
         environment: &str,
         confidential: bool,
         value: Option<&str>,
-    ) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE items SET label=?1, category=?2, environment=?3, confidential=?4, updated_at=?5 WHERE id=?6",
-                rusqlite::params![label, category, environment, confidential as i64, now_unix(), id],
-            )
-            .map_err(|e| e.to_string())?;
-        if let Some(v) = value {
-            let body = encrypt(&self.key, v.as_bytes())?;
-            self.conn
-                .execute(
-                    "UPDATE items SET body=?1 WHERE id=?2",
-                    rusqlite::params![body, id],
-                )
-                .map_err(|e| e.to_string())?;
+    ) -> Result<Option<String>, String> {
+        let row = self.row(id)?;
+        let kind = aad_kind(&row.kind);
+        let nb = |f| Binding::item(id, f, confidential, kind);
+        let label_ct = self.seal(&nb(field::LABEL), label.as_bytes())?;
+        let flag_changed = row.confidential != confidential;
+
+        let mut body_ct = row.body.clone();
+        let mut size: Option<i64> = None;
+        if row.kind == Kind::Text {
+            let body = match value {
+                Some(v) => Some(v.as_bytes().to_vec()),
+                None if flag_changed => {
+                    Some(self.decrypt_field(id, &row, field::BODY, &row.body)?)
+                }
+                None => None,
+            };
+            if let Some(body) = body {
+                size = Some(body.len() as i64);
+                body_ct = Some(self.seal(&nb(field::BODY), &body)?);
+            }
         }
-        Ok(())
+
+        let mut meta_ct = row.file_meta.clone();
+        let mut new_blob: Option<String> = None;
+        let mut mime_cols: Option<(Option<String>, Option<&str>)> = None;
+        if row.kind == Kind::File && flag_changed {
+            let meta_pt = self.decrypt_field(id, &row, field::FILE_META, &row.file_meta)?;
+            let meta: FileMeta = serde_json::from_slice(&meta_pt).map_err(|e| e.to_string())?;
+            meta_ct = Some(self.seal(&nb(field::FILE_META), &meta_pt)?);
+            mime_cols = Some(if confidential {
+                (None, None)
+            } else {
+                let ct = file_content_type(&meta.mime);
+                (Some(meta.mime), Some(ct))
+            });
+            let old = row
+                .blob_name
+                .as_deref()
+                .ok_or_else(|| format!("item {id} has no file"))?;
+            let mut reader = BlobReader::open(
+                &self.blob_dir,
+                old,
+                &self.key,
+                self.key_id,
+                &Binding::item(id, field::FILE, row.confidential, kind),
+            )?;
+            let name = blobs::new_name();
+            blobs::write(
+                &self.blob_dir,
+                &name,
+                &self.key,
+                self.key_id,
+                &nb(field::FILE),
+                &mut reader,
+            )?;
+            new_blob = Some(name);
+        }
+
+        let res = (|| {
+            let tx = self.conn.transaction().map_err(sql)?;
+            tx.execute(
+                "UPDATE items SET label=?1, category=?2, environment=?3, confidential=?4, \
+                 body=?5, file_meta=?6, updated_at=?7 WHERE id=?8",
+                params![
+                    label_ct,
+                    category,
+                    environment,
+                    confidential as i64,
+                    body_ct,
+                    meta_ct,
+                    now_ms(),
+                    id
+                ],
+            )
+            .map_err(sql)?;
+            if let Some(size) = size {
+                tx.execute("UPDATE items SET size=?1 WHERE id=?2", params![size, id])
+                    .map_err(sql)?;
+            }
+            if let Some((mime, ct)) = &mime_cols {
+                tx.execute(
+                    "UPDATE items SET mime=?1, content_type=?2 WHERE id=?3",
+                    params![mime, ct, id],
+                )
+                .map_err(sql)?;
+            }
+            if let Some(name) = &new_blob {
+                tx.execute(
+                    "UPDATE items SET blob_name=?1 WHERE id=?2",
+                    params![name, id],
+                )
+                .map_err(sql)?;
+            }
+            tx.commit().map_err(sql)
+        })();
+        match res {
+            Ok(()) => Ok(new_blob.and(row.blob_name)),
+            Err(e) => {
+                if let Some(name) = &new_blob {
+                    let _ = blobs::delete(&self.blob_dir, name);
+                }
+                Err(e)
+            }
+        }
     }
 
-    /// Rename a folder = relabel every item that carries the old category.
-    /// Rename a folder. Scoped to one environment when `environment` is `Some`
-    /// (categories are per-workspace); `None` renames it everywhere.
-    pub fn rename_category(
+    /// Rename a Category. Scoped to one Environment when `environment` is
+    /// `Some` (Categories are per-Environment); `None` renames it everywhere.
+    pub(crate) fn rename_category(
         &self,
         old: &str,
         new: &str,
         environment: Option<&str>,
     ) -> Result<(), String> {
-        let res = match environment {
-            Some(env) => self.conn.execute(
-                "UPDATE items SET category=?1, updated_at=?2 WHERE category=?3 AND environment=?4",
-                rusqlite::params![new, now_unix(), old, env],
+        match environment {
+            Some(env) => self.update_live(
+                "UPDATE items SET category=?1, updated_at=?2 \
+                 WHERE category=?3 AND environment=?4 AND deleted_at IS NULL",
+                params![new, now_ms(), old, env],
             ),
-            None => self.conn.execute(
-                "UPDATE items SET category=?1, updated_at=?2 WHERE category=?3",
-                rusqlite::params![new, now_unix(), old],
+            None => self.update_live(
+                "UPDATE items SET category=?1, updated_at=?2 WHERE category=?3 AND deleted_at IS NULL",
+                params![new, now_ms(), old],
             ),
-        };
-        res.map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    /// Delete a folder non-destructively: its items fall back to "Uncategorized".
-    /// Scoped to one environment when `environment` is `Some`.
-    pub fn delete_category(&self, cat: &str, environment: Option<&str>) -> Result<(), String> {
-        let res = match environment {
-            Some(env) => self.conn.execute(
-                "UPDATE items SET category='Uncategorized', updated_at=?1 WHERE category=?2 AND environment=?3",
-                rusqlite::params![now_unix(), cat, env],
-            ),
-            None => self.conn.execute(
-                "UPDATE items SET category='Uncategorized', updated_at=?1 WHERE category=?2",
-                rusqlite::params![now_unix(), cat],
-            ),
-        };
-        res.map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    /// Rename an environment = move every item from the old name to the new one.
-    pub fn rename_environment(&self, old: &str, new: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE items SET environment=?1, updated_at=?2 WHERE environment=?3",
-                rusqlite::params![new, now_unix(), old],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    /// Delete an environment non-destructively: its items move to `reassign_to`.
-    pub fn delete_environment(&self, environment: &str, reassign_to: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE items SET environment=?1, updated_at=?2 WHERE environment=?3",
-                rusqlite::params![reassign_to, now_unix(), environment],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::crypto::new_key;
-
-    /// The one piece of stateful upgrade logic: a pre-`environment` database
-    /// (created by an older build) must open cleanly, gain the column, and
-    /// backfill existing rows with 'Personal' — an existing user's data survives
-    /// the schema migration.
-    #[test]
-    fn migration_adds_environment_column_to_legacy_table() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE items(
-               id TEXT PRIMARY KEY, label TEXT, kind TEXT, category TEXT,
-               confidential INTEGER, pinned INTEGER, body BLOB,
-               created_at INTEGER, updated_at INTEGER, last_used_at INTEGER, use_count INTEGER);
-             INSERT INTO items(id, label, kind, category, confidential, pinned, body,
-               created_at, updated_at, last_used_at, use_count)
-             VALUES ('legacy-1', 'Old note', 'Text', 'Uncategorized', 0, 0, x'00',
-               1700000000, 1700000000, 1700000000, 0);",
-        )
-        .unwrap();
-        let blob_dir = std::env::temp_dir().join(format!("qb-blobs-{}", uuid::Uuid::new_v4()));
-        let clips_path = blob_dir.join("clips.enc");
-        let store = Store::init(conn, new_key(), blob_dir, clips_path).unwrap();
-        let items = store.list().unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].environment, "Personal"); // backfilled by the migration
-    }
-
-    #[test]
-    fn add_then_list_and_decrypt() {
-        let key = new_key();
-        let store = Store::open_in_memory(key).unwrap();
-        let id = store
-            .add_text("BCA IBAN", "Finance", "Personal", false, "ID1234567890")
-            .unwrap();
-        let items = store.list().unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].label, "BCA IBAN");
-        assert_eq!(store.get_text(&id).unwrap(), "ID1234567890"); // decrypts
-    }
-
-    #[test]
-    fn timestamps_are_set_and_update_pins() {
-        let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        let id = s
-            .add_text_at(
-                "Plate",
-                "Home",
-                "Personal",
-                false,
-                "B1234XYZ",
-                1_700_000_000,
-            )
-            .unwrap();
-        let items = s.list().unwrap();
-        assert_eq!(items[0].created_at, 1_700_000_000);
-        assert!(!items[0].pinned);
-        s.set_pinned(&id, true).unwrap();
-        assert!(s.list().unwrap()[0].pinned);
-        s.delete(&id).unwrap();
-        assert_eq!(s.list().unwrap().len(), 0);
-    }
-
-    #[test]
-    fn add_file_lists_as_file_and_reads_back() {
-        let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        let id = s
-            .add_file(
-                "KTP",
-                "Identity",
-                "Personal",
-                true,
-                "ktp.png",
-                "image/png",
-                b"PNGBYTES",
-            )
-            .unwrap();
-        let it = &s.list().unwrap()[0];
-        assert!(matches!(it.kind, crate::model::Kind::File));
-        let (name, bytes) = s.read_file_bytes(&id).unwrap();
-        assert_eq!(name, "ktp.png");
-        assert_eq!(bytes, b"PNGBYTES");
-    }
-
-    #[test]
-    fn list_exposes_mime_for_nonconfidential_files() {
-        let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        s.add_file(
-            "Logo",
-            "Brand",
-            "Personal",
-            false,
-            "logo.png",
-            "image/png",
-            b"PNG",
-        )
-        .unwrap();
-        let items = s.list().unwrap();
-        assert_eq!(items[0].mime.as_deref(), Some("image/png"));
-    }
-
-    #[test]
-    fn clips_round_trip_through_encrypted_file() {
-        let s = Store::open_in_memory(new_key()).unwrap();
-        let json = r#"[{"id":"a","kind":"text","value":"secret","label":"secret","ts":1}]"#;
-        s.save_clips(json).unwrap();
-        assert_eq!(s.load_clips().unwrap(), json);
-    }
-
-    #[test]
-    fn load_clips_defaults_to_empty_array_when_missing() {
-        let s = Store::open_in_memory(new_key()).unwrap();
-        assert_eq!(s.load_clips().unwrap(), "[]");
-    }
-
-    #[test]
-    fn tampered_clips_ciphertext_fails_to_decrypt() {
-        let s = Store::open_in_memory(new_key()).unwrap();
-        s.save_clips(r#"[{"id":"a"}]"#).unwrap();
-        // Flip a byte in the on-disk ciphertext; GCM auth must reject it.
-        let mut blob = std::fs::read(&s.clips_path).unwrap();
-        let n = blob.len() - 1;
-        blob[n] ^= 0xff;
-        std::fs::write(&s.clips_path, blob).unwrap();
-        assert!(s.load_clips().is_err());
-    }
-
-    /// A confidential item stored via the real Store reports `is_confidential == true`,
-    /// so the Confidential gate actually engages. Guards against a regression where
-    /// the flag stops round-tripping and every item silently becomes
-    /// non-confidential (which would bypass the prompt).
-    #[test]
-    fn confidential_flag_round_trips_through_store() {
-        let store = Store::open_in_memory(new_key()).unwrap();
-        let id = store
-            .add_text("KTP number", "Identity", "Personal", true, "1234567890")
-            .unwrap();
-        assert_eq!(store.is_confidential(&id), Ok(true));
-
-        let plain = store
-            .add_text("Nickname", "Personal", "Personal", false, "hi")
-            .unwrap();
-        assert_eq!(store.is_confidential(&plain), Ok(false));
-    }
-
-    #[test]
-    fn list_omits_mime_for_text_and_confidential() {
-        let s = Store::open_in_memory(crate::crypto::new_key()).unwrap();
-        s.add_text("Note", "Home", "Personal", false, "hello")
-            .unwrap();
-        s.add_file(
-            "KTP",
-            "Identity",
-            "Personal",
-            true,
-            "ktp.png",
-            "image/png",
-            b"PNG",
-        )
-        .unwrap();
-        for it in s.list().unwrap() {
-            assert_eq!(it.mime, None);
         }
+    }
+
+    /// Delete a Category non-destructively: its Items fall back to
+    /// "Uncategorized". Scoped to one Environment when `environment` is `Some`.
+    pub(crate) fn delete_category(
+        &self,
+        cat: &str,
+        environment: Option<&str>,
+    ) -> Result<(), String> {
+        self.rename_category(cat, "Uncategorized", environment)
+    }
+
+    /// Rename an Environment: move every Item from the old name to the new one.
+    pub(crate) fn rename_environment(&self, old: &str, new: &str) -> Result<(), String> {
+        self.update_live(
+            "UPDATE items SET environment=?1, updated_at=?2 WHERE environment=?3 AND deleted_at IS NULL",
+            params![new, now_ms(), old],
+        )
+    }
+
+    /// Delete an Environment non-destructively: its Items move to `reassign_to`.
+    pub(crate) fn delete_environment(
+        &self,
+        environment: &str,
+        reassign_to: &str,
+    ) -> Result<(), String> {
+        self.rename_environment(environment, reassign_to)
     }
 }
