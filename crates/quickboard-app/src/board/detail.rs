@@ -19,6 +19,10 @@ use crate::ui::button::{close_button, icon_button, Button};
 use crate::ui::modal::{modal, ModalSpec};
 use crate::ui::Fx;
 
+/// The value box's lines are 24 pt: in the reference the text is an inline `<span>` in a `<div>`
+/// whose 16 px × 1.5 strut sets every line box.
+const VALUE_LINE: f32 = 24.0;
+
 const SPEC: ModalSpec = ModalSpec {
     key: "detail",
     width: m::DETAIL_W,
@@ -363,14 +367,14 @@ fn value_box(s: &AppState, dt: &Detail, item: &Item, kind: ContentType, fx: Fx) 
         return value_shell().child(
             text(format!("{what} · drag the card to use it anywhere"))
                 .wrap()
-                .font(font(tx::DETAIL_NOTE))
+                .font(font(tx::DETAIL_NOTE).lh(VALUE_LINE))
                 .color(color(c::MUTED)),
         );
     }
     let style = if kind == ContentType::Code {
-        font(tx::INPUT_CODE).mono()
+        font(tx::INPUT_CODE).mono().lh(VALUE_LINE)
     } else {
-        font(tx::DETAIL_VALUE)
+        font(tx::DETAIL_VALUE).lh(VALUE_LINE)
     };
     value_shell()
         .max_h(d::VALUE_MAX_H)

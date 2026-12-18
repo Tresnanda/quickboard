@@ -27,6 +27,10 @@ const SPEC: ModalSpec = ModalSpec {
     ..ModalSpec::sheet("sheet", m::SHEET_W, "SHT-19")
 };
 
+/// The space WebKit leaves under an inline `<textarea>` (its line box's descent), measured on
+/// sht-newitem-note-empty.
+const TEXTAREA_GAP: f32 = 5.5;
+
 /// A sheet field's `TextEdit`, or a spare one once the sheet has closed (an edit can land after).
 fn lens<'a>(
     ui: &'a mut BoardUi,
@@ -292,7 +296,8 @@ fn body(s: &AppState, sh: &Sheet, fx: Fx) -> El {
             } else {
                 "Value"
             },
-            area,
+            // WebKit leaves a baseline gap under the inline `<textarea>` in its `<label>`.
+            area.mb(TEXTAREA_GAP),
         ));
     } else {
         fields = fields.child(field("File", file_picker(sh, fx)));

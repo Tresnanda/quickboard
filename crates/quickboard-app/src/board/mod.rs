@@ -254,8 +254,9 @@ pub struct BoardUi {
     quarantine_checked: bool,
     /// The Tray button's first-run pulse.
     pub tray_pulse: Option<bool>,
-    /// The folder card under the pointer (it lifts, BRD-42).
+    /// The folder card under the pointer (it lifts, BRD-42), and its tilt (BRD-40).
     pub folder_hover: Option<String>,
+    pub folder_tilt: (f32, f32),
     /// Where an edit lands if its surface closed first (text fields bind through `on_edit`).
     pub spare_edit: TextEdit,
     /// Every picture on screen had decoded at the last poll (decodes only redraw; the view
@@ -300,6 +301,7 @@ impl Default for BoardUi {
             quarantine_checked: false,
             tray_pulse: None,
             folder_hover: None,
+            folder_tilt: (0.0, 0.0),
             spare_edit: TextEdit::new(""),
             settled_seen: false,
         }
@@ -651,22 +653,20 @@ impl AppState {
     /// The board's part of the app's poll: toasts and timers, the launch Environment, and the
     /// pictures, previews and notices it needs. True when something visible changed.
     pub fn board_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let changed = self.board_timers(now, tx);
+        if changed {
+            // Timers the user started (a toast, "Copied", "Added to board") end with their exit
+            // motion; a poll's commit would otherwise unmount at once.
+            tx.animated();
+        }
+        self.board_pictures(changed)
+    }
+
+    /// Toasts, timers and the launch scope. True when something visible changed.
+    fn board_timers(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = self.toasts.poll(now, tx);
         if self.core.is_none() {
             return changed;
-        }
-        if !self.ui.env_init {
-            self.ui.env_init = true;
-            self.ui.env = self
-                .board
-                .settings
-                .default_environment
-                .as_deref()
-                .and_then(|n| self.board.environments.iter().find(|e| e.name == n))
-                .map(|e| e.id.clone());
-            self.ui.tray_pulse = Some(!self.board.flags.tray_seen);
-            self.check_notices();
-            changed = true;
         }
         if let Some((_, timer)) = &mut self.ui.copied {
             if timer.due(now, tx) {
@@ -721,6 +721,28 @@ impl AppState {
             self.ui.nudge_dismissed = false;
         }
         self.ui.nudge_count = count;
+        changed
+    }
+
+    /// Previews and covers the board shows now; `changed` passes through.
+    fn board_pictures(&mut self, mut changed: bool) -> bool {
+        if self.core.is_none() {
+            return changed;
+        }
+        // The launch scope and notices land as the first board shows, without motion.
+        if !self.ui.env_init {
+            self.ui.env_init = true;
+            self.ui.env = self
+                .board
+                .settings
+                .default_environment
+                .as_deref()
+                .and_then(|n| self.board.environments.iter().find(|e| e.name == n))
+                .map(|e| e.id.clone());
+            self.ui.tray_pulse = Some(!self.board.flags.tray_seen);
+            self.check_notices();
+            changed = true;
+        }
         self.refresh_previews();
         self.refresh_covers();
         let settled = self.ui.covers.settled() && self.thumbs.settled();

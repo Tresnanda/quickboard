@@ -70,7 +70,11 @@ impl AppState {
         let handle = self.handle.clone();
         rune::task::spawn(name, move || {
             let land = work(&core, &platform);
-            handle.update(move |s, tx| land(s, tx));
+            // The user's action caused this, so it animates (Rune applies task commits at once).
+            handle.update(move |s, tx| {
+                tx.animated();
+                land(s, tx)
+            });
         })
         .is_ok()
     }

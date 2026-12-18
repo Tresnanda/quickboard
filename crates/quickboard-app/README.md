@@ -40,19 +40,26 @@ A step with only `"key"` taps it, which in Summon picks a row.
 `QUICKBOARD_MOTION=exact|canonical` (debug builds) picks the motion set (`motion::DEFAULT_SET`
 is canonical). The Summon parity tooling and results live in `docs/parity/m3-summon.md`.
 
+`--demo` runs also read `QUICKBOARD_DEMO_HOUR=0..23` (pins the board's greeting),
+`QUICKBOARD_DEMO_AX=off` (shows the Accessibility banner) and `QUICKBOARD_DEMO_UPDATE=<version>`
+(shows the update banner). The board waits for `{"key":"covers-ready","wait_s":20}` before its
+pictures are all decoded. The board's parity tooling lives in `docs/parity/m5-board.md`.
+
 ## Layout
 
 | Module | What |
 |---|---|
 | `app` | builds the `rune::App`: board = primary window; `summon` and `tray` = shared windows over one `AppState`; shortcuts; menu-bar icon on `on_ready` |
-| `state` | `AppState`, `Board` snapshot (items, clips, environments, appearance, settings), `Boot`, panel toggles, copy → paste |
+| `state` | `AppState`, `Board` snapshot (items, clips, environments, appearance, owner looks, settings, profile, flags, recovery status), `Boot`, panel toggles, copy → paste |
 | `summon` | the Summon panel (M3): session state, keys, actions (paste, copy, save, stage, Touch ID); `summon::view` builds it |
 | `motion` | `MotionSet::{Exact, Canonical}`: catalog sites (`SUM-15`…) → Rune curves; reduced motion |
 | `style` | theme tokens → Rune (colours, text styles, shadows, Hugeicons) |
 | `placement` | where Summon (a third of the free height down, pointer's display) and the Tray show |
 | `thumbs` | 36 pt image thumbnails for Summon rows, decoded off the UI thread |
 | `core_link` | opens core on a Rune task; core events → `task::serve` → `AppHandle::update` |
-| `views` | placeholder board and Tray views; keys `item-<id>`, `entry-<id>`, `clip-<id>` |
+| `board` | the main window (M5): sidebar, board, rows, folders, detail, New/Edit sheet, environment modal, folder and profile editors, cropper, confirm, ⌘K palette, banners and notices; `board::actions` runs every write through core. Parity: `docs/parity/m5-board.md` |
+| `ui` | shared primitives for every screen: `Fx` (motion), buttons, text fields, the 44 × 24 switch, pickers, modal, menu, toasts, tooltip, the favourite star |
+| `views` | the Tray placeholder, the Settings placeholder (M6 replaces `settings_page`), boot and recovery notes; keys `item-<id>`, `entry-<id>`, `clip-<id>` |
 | `menu_bar` | tray icon + menu (Open Quickboard, Summon, Show Tray, Settings…, Open at Login, Quit) |
 | `paste` | waits for the previous app on Rune's timer thread, then sends ⌘V |
 | `platform` | `RunePasteboard` (all OSes), `macos` (paste host, Touch ID), `stub` (other OSes) |

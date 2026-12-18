@@ -841,7 +841,10 @@ mod tests {
         // The board's text column starts 20 pt into the card.
         assert_eq!(header::PAD_X, 20.0);
         // The reference window is narrower than the wide breakpoint.
-        assert_eq!(crate::window::MAIN.width.min(header::WIDE_FROM), crate::window::MAIN.width);
+        assert_eq!(
+            crate::window::MAIN.width.min(header::WIDE_FROM),
+            crate::window::MAIN.width
+        );
     }
 
     #[test]

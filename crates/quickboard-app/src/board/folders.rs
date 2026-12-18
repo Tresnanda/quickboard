@@ -18,6 +18,22 @@ pub const COLUMN: f32 = 178.0;
 pub const GAP: f32 = 12.0;
 /// A card's minimum height (`min-h-[132px]`).
 pub const MIN_H: f32 = 132.0;
+/// The tilt's perspective distance and its reach each way (`(p − .5) · 9°`).
+pub const TILT_PERSPECTIVE: f32 = 700.0;
+pub const TILT_DEG: f32 = 9.0;
+
+/// The tilt (about x, about y, radians) for the pointer at (`x`, `y`) in a `w` × `h` card:
+/// the edge under the pointer dips toward it (`CategoryCard.onMove`).
+pub fn tilt_toward(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    let (px, py) = (
+        (x / w.max(1.0)).clamp(0.0, 1.0),
+        (y / h.max(1.0)).clamp(0.0, 1.0),
+    );
+    (
+        (0.5 - py) * TILT_DEG.to_radians(),
+        (px - 0.5) * TILT_DEG.to_radians(),
+    )
+}
 
 /// The width the board's content column has in a `window`-wide window.
 pub fn content_width(window: (f32, f32)) -> f32 {
@@ -122,9 +138,26 @@ fn card(s: &AppState, fx: Fx, name: &str, count: usize, width: f32) -> El {
             s.ui.folder_hover = Some(hover_name.clone());
         } else if s.ui.folder_hover.as_deref() == Some(hover_name.as_str()) {
             s.ui.folder_hover = None;
+            s.ui.folder_tilt = (0.0, 0.0);
         }
     });
     if !fx.reduced {
+        // BRD-40: tilt ±4.5° toward the pointer (perspective 700), springing back on leave.
+        let tilt = fx.part("BRD-40", 0);
+        let (rx, ry) = if hovered {
+            s.ui.folder_tilt
+        } else {
+            (0.0, 0.0)
+        };
+        e = e
+            .perspective(TILT_PERSPECTIVE)
+            .rotate_x(rx)
+            .rotate_y(ry)
+            .rotate_x_motion(tilt.enter)
+            .rotate_y_motion(tilt.enter)
+            .on_pointer_move_local(|s: &mut AppState, p: rune::PointerEvent, _tx: &mut Tx| {
+                s.ui.folder_tilt = tilt_toward(p.x, p.y, p.w, p.h);
+            });
         e = e
             .offset(0.0, if hovered { f::HOVER_LIFT } else { 0.0 })
             .offset_motion(lift.enter)
@@ -240,5 +273,12 @@ mod tests {
         assert_eq!(col_w, COLUMN);
         // A wide window fits more.
         assert!(columns(content_width((1280.0, 800.0))).0 >= 4);
+    }
+
+    #[test]
+    fn the_tilt_reaches_four_and_a_half_degrees() {
+        let (rx, ry) = tilt_toward(178.0, 0.0, 178.0, 132.0);
+        assert!((rx.to_degrees() - 4.5).abs() < 1e-4 && (ry.to_degrees() - 4.5).abs() < 1e-4);
+        assert_eq!(tilt_toward(89.0, 66.0, 178.0, 132.0), (0.0, 0.0));
     }
 }
