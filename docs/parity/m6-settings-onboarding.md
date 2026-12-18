@@ -17,9 +17,10 @@ are in `m6/tools/scripts/`. `onb_scripts.py` writes the onboarding ones, each st
 one before it, as `reference/m0/screens.md` describes. Edges are given in points (2× pixels / 2),
 read from hairline and luminance-step scans of single columns.
 
-The references show v0.2.5's sidebar and its "2 things waiting in your tray" toast. Ours draws
-Settings in a stand-in shell, an empty sidebar card, until M5's shell mounts `settings_page`. Those
-regions are not compared.
+The references show v0.2.5's sidebar and its "2 things waiting in your tray" toast. Since the
+M5 merge ours does too: Settings is mounted in M5's board card beside its sidebar, with the
+Tray's nudge centred at the top (the reference's sat 40 pt further right). The sidebar and the
+nudge are M5's and M4's, compared in their own docs, and are not compared here.
 
 | state | side-by-side | measured | differences left |
 |---|---|---|---|
@@ -66,6 +67,27 @@ regions are not compared.
   bottom. The shell cards also gained v0.2.5's `border-[var(--border)]`.
 - **Density's segments now swap on one frame (SET-04)** instead of fading the white pill (see
   Motion).
+
+### Re-check after integrating M4–M6 (2026-12-19)
+
+`m6/tools/stills.sh` re-rendered after the M5 merge, with `settings/kit.rs` folded into
+`src/ui/`:
+
+- **onb-01 to onb-06:** pixel-identical to the pre-merge renders. Every measurement holds.
+- **set-01 to set-04:** pixel-identical to the pre-merge renders everywhere but the sidebar
+  (M5's real one replaces the stand-in) and the Tray nudge over the top of the card (292–742 ×
+  18–86 pt). Every card and row edge in the table is below 107 pt, so all of them hold. The
+  nudge now covers the "Settings" title's right half, as the reference's covered its right end.
+- **The Launch at login hint** still wraps (the 44 pt switch). The copy is left as it is, for
+  the Mac to decide.
+
+The fold kept each switch's colours, knob shadow, curves and press depth (`ui::switch::Site`),
+the segmented control's instant swap and the select, so the motion table above should hold.
+It was not re-recorded.
+Settings' toasts are now the app's one stack. They enter and leave on `Toast.tsx`'s GLB-02/03/04
+(y 22, scale .9, blur 4 in; y 10, scale .92, blur 2 out) with its tone colours, where M6's stand-in
+had approximated GLB-03. They weren't measured. The confirm dialog is the shared one (same tokens),
+with Cancel still focused first.
 
 ## Motion
 

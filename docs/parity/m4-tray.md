@@ -33,8 +33,8 @@ one axis inside a strip of the other. `m4/tools/stills.sh` rebuilds every image.
 | tray-11 Shelf on open | [tray-11-shelf-open](m4/tray-11-shelf-open.png) | as tray-04, plus the Trip lane: chips 33.5–50.5 … 354.5–361.5 within 0.5 | the reference's Clipboard badge says 10 (it had more history); text |
 | tray-13 after a drop | [tray-13-after-drop](m4/tray-13-after-drop.png) | third row's tile 228.5–264.5 and text from 108.0 in both | the dropped file is a crop of the reference's own tile (`m4/tools/forest-trail.jpg`); text |
 | tray-14 Board mode, Work | [tray-14-board-mode](m4/tray-14-board-mode.png) | env picker 30–97.5, category chips 101.5–145.5, 149.5–217, 221–288.5 in both; footer hint 546.5–547.5 / 560.5 → 560.0 | **content**: the M3 demo board, so "Standup notes" and "Brand palette" where the reference had "Standup template" and "Design system docs", and Shelf 2 / Clipboard 7 badges for 3 / 10. The rows' geometry is the same. |
-| cmt-01 commit sheet | [cmt-01-commit-sheet](m4/cmt-01-commit-sheet.png) (region 150,115 → 650,485) | card 128–472, fields 193.5–283, rows 292–411, rows 298–348 and 354–404, Save 419–463: every edge in both | the board behind it is M5's; text; sticky-note glyph |
-| brd-12 nudge | [brd-12-tray-nudge](m4/brd-12-tray-nudge.png) (region 320,10 → 790,76) | pill 442 × 42 at (336, 22) in both | the board behind it (M5's, dark in the demo) |
+| cmt-01 commit sheet | [cmt-01-commit-sheet](m4/cmt-01-commit-sheet.png) (region 150,115 → 650,485) | card 128–472, fields 193.5–283, rows 292–411, rows 298–348 and 354–404, Save 419–463: every edge in both | the board behind it is M5's real one since the integration; text; sticky-note glyph |
+| brd-12 nudge | [brd-12-tray-nudge](m4/brd-12-tray-nudge.png) (region 320,10 → 790,76) | pill 442 × 42 in both; its top border on the reference's pixel row. **Moved:** at (296, 21), not the reference's (336, 22) (see below) | the board behind it (M5's) |
 
 **Not compared: tray-12, tray-15 and tray-16.**
 - tray-12 is a screen region mid-drag from the board, with the OS drag image. Ours, with a file
@@ -59,6 +59,24 @@ Fixed while measuring (commit 4ef8d46):
   pane, which starts 10 pt in;
 - the tab and lane pills lifted above everything while gliding, so a drop could start with the
   pill drawn over the overlay. They now glide in their own paint order, as `layoutId` does.
+
+### Re-check after integrating M4–M6 (2026-12-19)
+
+`m4/tools/stills.sh` re-rendered after the M5 merge, with the Tray's menus, notice, click-away,
+press and hover helpers and the commit sheet's combobox folded into `src/ui/`:
+
+- **tray-01 to tray-14:** byte-identical to the stills above, so every edge holds. The fold
+  changed no look or motion in the panel.
+- **cmt-01:** card 128–472, left 160, right 640 and Save 419–463 measure the same in the
+  reference, the pre-merge render and now, and the card's inside is pixel-identical to the
+  pre-merge render. Only the rim's anti-aliasing changed, over M5's board behind the scrim.
+  The combobox's options (not in this still) are now the shared list: 13 pt, as
+  `Combobox.tsx`, where they had been 13.5.
+- **brd-12:** the pill is the same 441.6 × 42 with the same contents, but it **moved**, from
+  (336.4, 22) to (296.2, 21). M4 and M5 had each built this nudge, so both showed. The Tray's
+  pill is kept, and the board places it where M5 placed its own: centred in the board card's
+  top notices, 12 pt inside the card's border. The 1 pt is that anchor. The drawn top border
+  still lands on the reference's pixel row (23.0 at 2×).
 
 ## Motion
 
@@ -128,11 +146,14 @@ poll removes it. Everything else follows `Motion::part`'s reduced curves.
 - **Lane delete has Undo.** The TS had none (Surprise 16); every other destructive Shelf action
   had one.
 - **Escape closes the Tray**, after a menu or the lane field, as the task asked. The TS didn't.
-- **The commit sheet's toast** is the app's status line until M5's Toast exists. Its default
-  environment is the settings' default, as the TS's `activeEnvironment` starts. The board's
-  own active environment is M5's.
-- **The nudge** is pinned where TrayNudge lands in the window until M5's board places it in its
-  content pane.
+- **The commit sheet's toast** is the app's one toast stack (`ui::toast`, M5's `Toast.tsx`
+  port): ✓ green on success, ✕ rose on failure, as `CommitSheet.tsx`. Its default environment
+  is the settings' default, as the TS's `activeEnvironment` starts. The board's own active
+  environment is M5's.
+- **The nudge** is placed by M5's board in its top notices, centred under the Accessibility and
+  update banners, on every page (AppShell rendered it on every route). The reference's
+  `absolute right-3 top-3` put it over those banners; M5 centred its own copy for that reason,
+  and this is the one copy now.
 - **Blur** in the tab and mode crossfades is clamped to 4 by Rune's transition kit (TS 6 and 7).
 
 ## Mac checklist (can't be verified on fedora)

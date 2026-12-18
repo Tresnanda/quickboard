@@ -53,6 +53,27 @@ Fixed while measuring:
 - The profile header fades from the tint down to white; the profile picker says "photo".
 - The Accessibility poll honours the demo stand-in (it re-asked the OS and hid the banner).
 
+### Re-check after integrating M4–M6 (2026-12-19)
+
+`m5/tools/render.sh` re-rendered all eleven states after the merge. Against renders of the
+pre-merge M5 build (`ed80b39`), every state is pixel-identical outside two regions, so every
+edge above holds:
+
+- **The Tray nudge** (about 292–742 × 20–69 pt; seen through the scrim in the sheets and ⌘K).
+  M4 and M5 had each built it; the Tray's pill (M4) is kept, in the same place in M5's top
+  notices. It is the same size, with slightly different ink, shadow and motion (TRY-71 to
+  TRY-74). It was data in the table above, and it still is.
+- **The detail's generated cover** (sht-detail-*). This one differs between two runs of the
+  pre-merge build too, so the merge didn't cause it. Covers were never compared.
+
+The demo is now seeded onboarded (M6), which would show M1d's recovery-key nudge over the
+bottom of the board. The references predate it, so the demo seed also marks it seen
+(`recovery_nudged`). Real data shows it whenever the key isn't saved.
+
+The confirm dialog and the combobox list are now `ui::confirm` and `ui::combobox`, shared with
+Settings and the commit sheet. The confirm looks the same. The combobox gains the reference's
+`#f1f1f5` highlighted option and `#f6f6f9` hover, which fades on the 150 ms CSS curve.
+
 ## Motion
 
 Both motion sets were measured (`QUICKBOARD_MOTION=exact|canonical`). `m5/tools/measure.sh`
@@ -90,11 +111,8 @@ its poll when a timer it owns fires, every core action landing, and core's chang
 - **"New item" magnetic pull and sheen (BRD-07/09), confetti and mint flight (GLB-06/07, BRD-51/52),
   the empty state's floating glyph (BRD-37).** Decorative; the press, the mint highlight and the
   rise-in are ported.
-- **Settings, onboarding and the recovery screen.** M6. The sidebar's Settings opens
-  `views::settings_page`, a placeholder M6 replaces; backup export/import are actions
-  (`AppState::export_backup`/`import_backup`) for M6's buttons.
-- **The commit sheet behind the nudge's "Add to board".** The Tray's (M4). The button shows the
-  Tray for now (`AppState::commit_tray_nudge` is the hook).
+- **Settings, onboarding and the recovery screen.** M6's, integrated: the sidebar's Settings
+  mounts `settings::view::settings_page` in the board card.
 - **The updater.** The update banner is driven by `BoardUi::update`; nothing sets it on fedora
   (`QUICKBOARD_DEMO_UPDATE` shows it). The Mac wires the real updater.
 - **Palette Enter on a file.** The reference opened the file; ours opens its detail (from where
