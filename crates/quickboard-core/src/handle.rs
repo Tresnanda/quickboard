@@ -638,6 +638,23 @@ impl Core {
         Ok(path)
     }
 
+    /// Decrypt a file Item into `dest`, the path a drop target asked for
+    /// (a promised file on drag-out), and record a use. Gated first, then
+    /// streamed into a sibling temp file that is renamed over `dest`, so a
+    /// failure leaves nothing half-written. No copy stays in the drag folder.
+    pub fn write_file_to(
+        &self,
+        id: &str,
+        auth: &dyn Authorizer,
+        dest: &Path,
+    ) -> Result<(), String> {
+        let (_, mut reader) = self.open_file(id, auth)?;
+        crate::fsutil::write_with(dest, |f| std::io::copy(&mut reader, f).map(drop))
+            .map_err(|e| format!("item {id}: {e}"))?;
+        self.record_use(id);
+        Ok(())
+    }
+
     /// Stamp an Item as used now (last used, use count), after a successful
     /// copy, paste or drag-out. "Most recent" on the board sorts by this.
     /// Best-effort: the egress already happened, so a failed stamp is not an
