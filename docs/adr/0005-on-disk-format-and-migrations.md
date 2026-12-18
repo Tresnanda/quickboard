@@ -33,5 +33,15 @@ Format v2 (shipped in v0.3.0, still on Tauri):
 - Recovery key: DEK wrapped under an Argon2id-derived key, stored in `meta`.
 - No sync fields until sync is designed.
 
-Bundle id, keychain service/account, data path and signing certificate stay
-unchanged so the keychain entry and Accessibility permission carry over.
+Bundle id, keychain service/account and data path stay unchanged so the
+keychain entry carries over.
+
+Signing moves, once, in v0.3.0, from the self-signed "Quickboard Self-Signed"
+certificate (no Team ID) to the owner's personal Apple Development identity
+(free personal team 2QXMBZ35DX, not the BeMe company team). Without a Team ID,
+macOS ties keychain access to each exact binary, so every update prompted for
+the keychain password (M0b, docs/m0/m0b-rune-spike.md). With a Team ID, access
+follows the team. Cost: one keychain prompt and one Accessibility re-grant at
+v0.3.0; later builds, Rune v1.0.0 included, should be silent (re-verify at
+v0.3.0). Gatekeeper behaviour for new installs is unchanged (still not
+notarized); a paid Developer ID remains a separate, later decision.
