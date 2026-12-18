@@ -318,7 +318,13 @@ fn chip(key: &str, label: &str, active: bool, s: &AppState, motion: Motion, redu
     let pill = if active {
         pill.key("scope-pill")
             .fill(color(c::INK))
-            .matched(format!("scope-pill-{}", s.summon.generation))
+            // One id per chip row: the pill glides between chips of a row (SUM-10) and comes
+            // and goes with its row on a drill (SUM-09) rather than flying across.
+            .matched(format!(
+                "scope-pill-{}-{}",
+                s.summon.generation,
+                s.summon.scope_env.as_deref().unwrap_or("root")
+            ))
             .matched_motion(pill_motion.enter_spring())
     } else {
         pill.fill(color(overlay::CHIP))
@@ -416,7 +422,12 @@ fn list(s: &AppState, rows: &[Row], motion: Motion, reduced: bool) -> El {
             });
         }
     }
-    list.scroll(ScrollSpec::default()).shrink().min_h(0.0)
+    // Filtering swaps the rows at once (SUM-14, SUM-20: "the list is intentionally instant");
+    // only the selection, the tile pop and the hint move.
+    list.instant_changes()
+        .scroll(ScrollSpec::default())
+        .shrink()
+        .min_h(0.0)
 }
 
 fn copies_label() -> El {
@@ -442,7 +453,8 @@ fn selection(s: &AppState, motion: Motion) -> El {
         .radius(radius::SELECTION)
         .fill(color(c::ELEV))
         .matched(format!("sel-bg-{}", s.summon.generation))
-        .matched_motion(glide.enter_spring());
+        .matched_motion(glide.enter_spring())
+        .animated_changes();
     with_shadow(card, shadow::SUMMON_SELECTION)
 }
 
@@ -456,6 +468,7 @@ fn hint(children: Vec<El>, max_w: Option<f32>, motion: Motion) -> El {
         .items_center()
         .transition(Transition::offset(8.0, 0.0).combined(Transition::opacity()))
         .transition_motion(slide.enter, slide.exit)
+        .animated_changes()
         .children(children);
     if let Some(w) = max_w {
         h = h.max_w(w).shrink();
@@ -556,7 +569,8 @@ fn item_row(s: &AppState, item: &Item, idx: usize, active: bool, motion: Motion)
         .justify_center()
         .items_center()
         .scale(if active { 1.08 } else { 1.0 })
-        .scale_motion(pop.enter);
+        .scale_motion(pop.enter)
+        .animated_changes();
     let tile = match thumb {
         Some(img) => with_shadow(
             tile.radius(radius::TILE)
