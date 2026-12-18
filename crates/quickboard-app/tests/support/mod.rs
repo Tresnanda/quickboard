@@ -197,3 +197,109 @@ pub fn has_list_item(rt: &Runtime<AppState>, label: &str) -> bool {
         .iter()
         .any(|(_, n)| n.role() == rune::a11y::Role::ListItem && n.label() == Some(label))
 }
+
+// --- M6: Settings, onboarding and recovery helpers ------------------------------------------
+
+/// The app on `dir` with `keys`, booted to `Boot::Ready`.
+pub fn on_folder(
+    dir: &std::path::Path,
+    keys: &Arc<quickboard_app::keys::MemoryKeys>,
+    fakes: &Fakes,
+) -> Runtime<AppState> {
+    let mut rt = runtime(
+        DataSource::Folder {
+            data_dir: dir.to_owned(),
+            keys: keys.clone(),
+        },
+        fakes,
+    );
+    wait_for(&mut rt, "core to open", |s| s.boot == Boot::Ready);
+    settle(&mut rt);
+    rt
+}
+
+/// A first run: an empty throwaway folder (`--first-run`), booted.
+pub fn first_run(fakes: &Fakes) -> Runtime<AppState> {
+    let mut launch = Launch::new(DOGFOOD, DataSource::Demo, fakes.platform());
+    launch.menu_bar = false;
+    launch.demo_seed = false;
+    let mut rt = app::build(launch).headless_runtime(app::BOARD_SIZE, Env::new(false, 1.0));
+    wait_for(&mut rt, "core to open", |s| s.boot == Boot::Ready);
+    settle(&mut rt);
+    rt
+}
+
+/// Let `secs` of app time pass in the main window (timers, transitions).
+pub fn run_for(rt: &mut Runtime<AppState>, secs: f64) {
+    let frames = (secs * 60.0).ceil() as usize;
+    for _ in 0..frames {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// Scroll the element keyed `key` into view if it's below the fold, click it, then let 0.5 s
+/// pass.
+pub fn tap(rt: &mut Runtime<AppState>, key: &str) {
+    if rt.try_click(key).is_err() {
+        let k = key.to_owned();
+        rt.update(move |_, tx| tx.scroll_into_view(k.clone()));
+        run_for(rt, 0.6);
+        rt.click(key);
+    }
+    run_for(rt, 0.5);
+}
+
+/// Press a key in the main window.
+pub fn press(rt: &mut Runtime<AppState>, key: rune::Key) {
+    rt.key(rune::KeyEvent {
+        key,
+        mods: rune::Mods::default(),
+    });
+    run_for(rt, 0.1);
+}
+
+/// Type `text` into the focused field.
+pub fn type_in(rt: &mut Runtime<AppState>, text: &str) {
+    for ch in text.chars() {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(ch.to_string()),
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    run_for(rt, 0.1);
+}
+
+/// The live (not leaving) element keyed `key`, if any.
+pub fn live(rt: &Runtime<AppState>, key: &str) -> Option<rune::ElementInfo> {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+/// The accessible names of live elements with `role`.
+pub fn named(rt: &Runtime<AppState>, role: &str) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.role == role)
+        .filter_map(|e| e.label.or(e.accessible_name))
+        .collect()
+}
+
+/// A text that is showing, anywhere in the main window.
+pub fn shows_text(rt: &Runtime<AppState>, needle: &str) -> bool {
+    rt.elements().into_iter().any(|e| {
+        !e.exiting
+            && (e.text.as_deref().is_some_and(|t| t.contains(needle))
+                || e.label.as_deref().is_some_and(|t| t.contains(needle)))
+    })
+}
+
+/// Whether the a11y tree has a switch named `label` that is on.
+pub fn switch_on(rt: &Runtime<AppState>, label: &str) -> Option<bool> {
+    rt.accessibility_tree()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == rune::a11y::Role::Switch && n.label() == Some(label))
+        .map(|(_, n)| n.toggled() == Some(rune::a11y::Toggled::True))
+}
