@@ -303,3 +303,40 @@ fn deleting_an_item_drops_its_shelf_reference() {
     core.delete_item(&id).unwrap();
     assert!(core.tray_entries().unwrap().is_empty());
 }
+
+#[test]
+fn a_dropped_file_is_staged_from_disk_encrypted() {
+    let env = Env::new();
+    let core = env.open();
+    let img = png(9, 20, 10);
+    let path = env.source_file("drop me.png", &img);
+    let id = core
+        .tray_add_path(std::path::Path::new(&path), "drop me.png", Some("Trip"))
+        .unwrap();
+    let e = core.tray_entries().unwrap().pop().unwrap();
+    assert_eq!(e.id, id);
+    assert_eq!(e.kind, EntryKind::File);
+    assert_eq!(e.label, "drop me.png");
+    assert_eq!(e.mime.as_deref(), Some("image/png"));
+    assert_eq!(e.size, Some(img.len() as u64));
+    assert_eq!(e.lane.as_deref(), Some("Trip"));
+    assert_eq!(core.tray_image(&id).unwrap().1, img);
+    // A file of unknown type keeps no mime; folders and missing files are refused.
+    let txt = env.source_file("notes.weird", b"secret drop body");
+    let t = core
+        .tray_add_path(std::path::Path::new(&txt), "notes.weird", None)
+        .unwrap();
+    let e = core
+        .tray_entries()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.id == t)
+        .unwrap();
+    assert_eq!(e.mime, None);
+    assert!(core.tray_add_path(env.root.path(), "folder", None).is_err());
+    assert!(core
+        .tray_add_path(std::path::Path::new("/no/such/file"), "x", None)
+        .is_err());
+    drop(core);
+    assert!(find_plaintext(&env.data(), &[b"secret drop body"]).is_empty());
+}

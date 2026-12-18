@@ -40,6 +40,8 @@ pub struct Board {
     pub flags: Flags,
     pub profile: Profile,
     pub recovery: RecoveryStatus,
+    /// The Tray's lane names, in order.
+    pub lanes: Vec<String>,
 }
 
 /// A refetch of the parts of [`Board`] some changes touched. Built off the UI thread.
@@ -54,6 +56,7 @@ pub struct BoardPatch {
     pub flags: Option<Flags>,
     pub profile: Option<Profile>,
     pub recovery: Option<RecoveryStatus>,
+    pub lanes: Option<Vec<String>>,
 }
 
 fn item_looks(core: &Core) -> Result<ItemLooks, String> {
@@ -79,6 +82,7 @@ impl Board {
             flags: core.flags()?,
             profile: core.profile()?,
             recovery: core.recovery_status()?,
+            lanes: core.tray_lanes()?,
         })
     }
 
@@ -109,6 +113,7 @@ impl Board {
         }
         if any(|c| matches!(c, Change::Tray)) {
             patch.tray = Some(core.tray_entries()?);
+            patch.lanes = Some(core.tray_lanes()?);
         }
         Ok(patch)
     }
@@ -141,6 +146,9 @@ impl Board {
         }
         if let Some(recovery) = patch.recovery {
             self.recovery = recovery;
+        }
+        if let Some(lanes) = patch.lanes {
+            self.lanes = lanes;
         }
     }
 }
@@ -227,6 +235,8 @@ pub struct AppState {
     pub onboarding: crate::onboarding::Onboarding,
     /// The recovery screen's code entry (M6).
     pub recovery: crate::recovery::RecoveryUi,
+    /// The Tray panel's own state (M4).
+    pub tray_ui: crate::tray::TrayUi,
 }
 
 impl AppState {
@@ -256,6 +266,7 @@ impl AppState {
             settings_ui: crate::settings::SettingsUi::default(),
             onboarding: crate::onboarding::Onboarding::default(),
             recovery: crate::recovery::RecoveryUi::default(),
+            tray_ui: crate::tray::TrayUi::default(),
         }
     }
 
@@ -268,6 +279,11 @@ impl AppState {
         board: Board,
         demo_dir: Option<tempfile::TempDir>,
     ) {
+        crate::tray::watch::start(
+            Arc::clone(&core),
+            self.launch.platform.pasteboard.clone(),
+            self.launch.platform.paste.clone(),
+        );
         self.core = Some(core);
         self.board = board;
         self.boot = Boot::Ready;
@@ -292,6 +308,7 @@ impl AppState {
         if let Some(core) = &self.core {
             self.thumbs.refresh(&self.board.items, core, &self.handle);
         }
+        self.tray_board_changed();
     }
 
     /// The motion the views build with now.
@@ -337,7 +354,8 @@ impl AppState {
     /// ⌥⇧Space (dogfood ⌃⌥⇧Space) and the menu's Show Tray.
     pub fn toggle_tray(&mut self, tx: &mut Tx) {
         if self.tray_open {
-            self.hide_tray();
+            // Plays the exit, then hides (TRY-08).
+            self.tray_close(tx);
         } else {
             self.show_tray(tx.activation_token().map(str::to_owned));
         }
@@ -346,6 +364,7 @@ impl AppState {
     /// Show the Tray at the top-right of the pointer's screen. Re-placed on every show, like the
     /// Tauri app (TRY-02).
     pub fn show_tray(&mut self, activation_token: Option<String>) {
+        self.tray_will_show();
         let (display, placement) = crate::placement::tray();
         self.panels.tray.place(display, placement);
         match activation_token {

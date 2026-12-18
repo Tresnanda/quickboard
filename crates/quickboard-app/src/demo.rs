@@ -245,6 +245,9 @@ pub fn seed(core: &Core) -> Result<(), String> {
         onboarded: Some(true),
         ..Default::default()
     })?;
+    if crate::tray::demo::wanted() {
+        crate::tray::demo::seed(core)?;
+    }
     Ok(())
 }
 

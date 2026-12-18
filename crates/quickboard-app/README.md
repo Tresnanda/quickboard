@@ -40,8 +40,10 @@ A script step `{"t":0.3,"shortcut":"ctrl+alt+space"}` fires the registered globa
 To wait for an element without tapping it, use `{"focus_key":"summon-query","wait_s":15,"ring":false}`.
 A step with only `"key"` taps it, which in Summon picks a row.
 `QUICKBOARD_MOTION=exact|canonical` (debug builds) picks the motion set (`motion::DEFAULT_SET`
-is canonical). The Summon parity tooling and results live in `docs/parity/m3-summon.md`; Settings, onboarding and
-the recovery screen in `docs/parity/m6-settings-onboarding.md`.
+is canonical). The Summon parity tooling and results live in `docs/parity/m3-summon.md`, the
+Tray's in `docs/parity/m4-tray.md`; Settings, onboarding and the recovery screen in
+`docs/parity/m6-settings-onboarding.md`. With `QUICKBOARD_DEMO=tray`, a debug `--demo` seeds the Tray
+references' content instead (seven clips from "quickboard-m0ref", two staged).
 
 ## Layout
 
@@ -54,12 +56,13 @@ the recovery screen in `docs/parity/m6-settings-onboarding.md`.
 | `settings` | Settings (M6): `settings::view::settings_page` for M5's shell (`settings_window` is a stand-in shell until then), backup, clear-all, the recovery key flow, `updates::Updater` (a stub until M7); `settings::kit` holds temporary primitives (switch, segmented, button, select, confirm, toasts) until `src/ui/` lands |
 | `onboarding` | the six-beat first run (M6) over the real Summon and Tray hotkeys; sets core's onboarded flags |
 | `recovery` | the recovery screen (M6): data but no key → type the recovery code, restore, reopen onto the board |
+| `tray` | the Tray (M4): `TrayUi` state and actions (lanes, selection, notices with Undo, paste, drops, Clear); `tray::view` builds the panel, `commit` the Save-to-board sheet, `nudge` the main window's pill, `drag` drag-out, `watch` the 600 ms clipboard watcher, `thumbs` its thumbnails, `ui` the small menu/notice/click-away pieces `src/ui/` doesn't have yet, `demo` the reference content |
 | `motion` | `MotionSet::{Exact, Canonical}`: catalog sites (`SUM-15`…) → Rune curves; reduced motion |
 | `style` | theme tokens → Rune (colours, text styles, shadows, Hugeicons) |
 | `placement` | where Summon (a third of the free height down, pointer's display) and the Tray show |
 | `thumbs` | 36 pt image thumbnails for Summon rows, decoded off the UI thread |
 | `core_link` | opens core on a Rune task; core events → `task::serve` → `AppHandle::update` |
-| `views` | placeholder board and Tray views (Settings mounts `settings_window`); keys `item-<id>`, `entry-<id>`, `clip-<id>` |
+| `views` | placeholder board view (Settings mounts `settings_window`; the old placeholder Tray is unused); keys `item-<id>`, `entry-<id>`, `clip-<id>` |
 | `menu_bar` | tray icon + menu (Open Quickboard, Summon, Show Tray, Settings…, Open at Login, Quit) |
 | `paste` | waits for the previous app on Rune's timer thread, then sends ⌘V |
 | `platform` | `RunePasteboard` (all OSes), `macos` (paste host, Touch ID), `stub` (other OSes) |

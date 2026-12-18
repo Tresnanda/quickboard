@@ -1,0 +1,111 @@
+//! Thumbnails of staged image files and image clips (TRY-35, TRY-59): read through core on a
+//! Rune task, decoded by Rune's `ImageCache` off the UI thread. Board Items use the app's
+//! [`crate::thumbs::Thumbs`].
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use quickboard_core::{Clip, ClipKind, Core, TrayEntry};
+use rune::{AppHandle, Image, ImageCache, Waker};
+
+use crate::state::AppState;
+
+const TILE_PT: f32 = quickboard_theme::space::TRAY_TILE;
+const DECODE_SCALE: f32 = 2.0;
+
+#[derive(Default)]
+pub struct TrayThumbs {
+    cache: Option<ImageCache>,
+    images: HashMap<String, Image>,
+    pending: HashSet<String>,
+}
+
+fn entry_key(id: &str) -> String {
+    format!("entry:{id}")
+}
+
+fn clip_key(id: &str) -> String {
+    format!("clip:{id}")
+}
+
+impl TrayThumbs {
+    pub fn start(&mut self, waker: Waker) {
+        if self.cache.is_none() {
+            self.cache = Some(ImageCache::new(waker));
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Image> {
+        self.images.get(key).filter(|i| i.size().is_some())
+    }
+
+    pub fn entry(&self, id: &str) -> Option<&Image> {
+        self.get(&entry_key(id))
+    }
+
+    pub fn clip(&self, id: &str) -> Option<&Image> {
+        self.get(&clip_key(id))
+    }
+
+    /// Whether every thumbnail asked for is decoded (snapshots wait for this).
+    pub fn settled(&self) -> bool {
+        self.pending.is_empty()
+            && self
+                .images
+                .values()
+                .all(|i| i.size().is_some() || i.is_not_found())
+    }
+
+    /// Load thumbnails that are missing; forget ones whose entry or clip is gone.
+    pub fn refresh(
+        &mut self,
+        entries: &[TrayEntry],
+        clips: &[Clip],
+        core: &Arc<Core>,
+        handle: &AppHandle<AppState>,
+    ) {
+        let mut wanted: Vec<(String, Load)> = entries
+            .iter()
+            .filter(|e| super::is_image_entry(e))
+            .map(|e| (entry_key(&e.id), Load::Entry(e.id.clone())))
+            .collect();
+        wanted.extend(
+            clips
+                .iter()
+                .filter(|c| c.kind == ClipKind::Image && (c.has_thumb || c.has_image))
+                .map(|c| (clip_key(&c.id), Load::Clip(c.id.clone(), c.has_thumb))),
+        );
+        let keys: HashSet<&str> = wanted.iter().map(|(k, _)| k.as_str()).collect();
+        self.images.retain(|k, _| keys.contains(k.as_str()));
+        for (key, load) in wanted {
+            if self.images.contains_key(&key) || !self.pending.insert(key.clone()) {
+                continue;
+            }
+            let (core, handle) = (Arc::clone(core), handle.clone());
+            let _ = rune::task::spawn("quickboard-tray-thumb", move || {
+                let bytes = match load {
+                    Load::Entry(id) => core.tray_image(&id),
+                    Load::Clip(id, true) => core.clip_thumbnail(&id),
+                    Load::Clip(id, false) => core.clip_image(&id),
+                }
+                .ok()
+                .map(|(_, b)| b);
+                handle.update(move |s, _| s.tray_ui.thumbs.loaded(key, bytes));
+            });
+        }
+    }
+
+    fn loaded(&mut self, key: String, bytes: Option<Vec<u8>>) {
+        self.pending.remove(&key);
+        if let (Some(cache), Some(bytes)) = (&self.cache, bytes) {
+            let image = cache.load_scaled(bytes, TILE_PT, DECODE_SCALE);
+            self.images.insert(key, image);
+        }
+    }
+}
+
+enum Load {
+    Entry(String),
+    /// A clip, and whether it has a stored thumbnail (else its full image).
+    Clip(String, bool),
+}

@@ -47,6 +47,13 @@ impl PasteHost for MacPaster {
             .map(|app| PasteTarget(app.processIdentifier() as u32 as u64))
     }
 
+    fn frontmost_app_name(&self) -> Option<String> {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|app| app.localizedName())
+            .map(|name| name.to_string())
+    }
+
     fn activate(&self, target: PasteTarget) {
         if let Some(app) =
             NSRunningApplication::runningApplicationWithProcessIdentifier(pid_of(target))

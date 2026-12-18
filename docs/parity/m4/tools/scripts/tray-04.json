@@ -1,0 +1,1 @@
+[{"t":0.5,"shortcut":"ctrl+alt+shift+space"},{"t":0.55,"key":"tray-list","wait_s":15,"type":"move"},{"t":0.6,"type":"move","x":202,"y":585}]
