@@ -47,6 +47,9 @@ pub struct CommitSheet {
     pub closed_at: Option<f64>,
     /// The last commit's error, for tests and the status line.
     pub error: Option<String>,
+    /// Polls since it opened. The sheet mounts on the second: when the main window was hidden,
+    /// its reveal is a settling commit that would land the entrance (as the Tray card's stage).
+    pub reveal: u8,
 }
 
 /// A staged entry's content type (`detectType`).
@@ -119,6 +122,13 @@ pub fn default_title(e: &TrayEntry, idx: usize) -> String {
 
 impl CommitSheet {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.reveal < 2 {
+            self.reveal += 1;
+            if self.reveal == 2 {
+                return true;
+            }
+            tx.wake_at(now);
+        }
         if self.close_due && self.close_at.is_none() {
             self.close_at = Some(now + t::CLOSE_AFTER);
             tx.wake_at(now + t::CLOSE_AFTER);
@@ -172,6 +182,7 @@ impl AppState {
             close_due: false,
             closed_at: None,
             error: None,
+            reveal: 0,
         };
         let pending: Vec<TrayEntry> = self
             .board
@@ -191,6 +202,8 @@ impl AppState {
             self.tray_hide_now();
         }
         self.open_board(Page::Board);
+        // The tap was in the Tray, so the main window's commit has no input of its own.
+        tx.animated();
         tx.request_poll();
     }
 
@@ -417,7 +430,7 @@ impl AppState {
 
 /// The sheet over the main window, when open: the scrim and the card.
 pub fn sheet(s: &AppState, motion: Motion) -> Option<[El; 2]> {
-    let sheet = s.tray_ui.commit.as_ref()?;
+    let sheet = s.tray_ui.commit.as_ref().filter(|c| c.reveal >= 2)?;
     let pending = s.commit_pending();
     let active = pending
         .iter()

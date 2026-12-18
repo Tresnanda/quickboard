@@ -578,3 +578,49 @@ fn select_all_save_and_clear_follow_the_shelf() {
     click(&mut rt, "tray-notice-undo");
     run_until(&mut rt, "the entries back", |s| s.board.tray.len() == n);
 }
+
+/// A tap that removes or restores rows changes the Shelf in its own commit, before core
+/// answers: in the app, only a commit an input in this window caused animates, so the rows
+/// leave and come back on their springs rather than with the later refresh.
+#[test]
+fn a_removed_row_leaves_with_the_tap_and_undo_brings_it_back_at_once() {
+    let fakes = Fakes::new(true);
+    let mut rt = open_tray(&fakes);
+    let draft = entry_id(&rt, "Draft reply");
+    let tap = |rt: &mut Runtime<AppState>, key: &str| {
+        in_tray(rt, |w| {
+            w.frame(DT);
+            let (x, y) = w.find(key).unwrap_or_else(|| panic!("{key} in the Tray"));
+            w.pointer_down(x, y);
+            w.pointer_up(x, y);
+            // The press's own frame; core's thread hasn't been waited for.
+            w.frame(DT);
+        });
+    };
+    tap(&mut rt, &format!("remove-{draft}"));
+    assert!(
+        !rt.state.board.tray.iter().any(|e| e.id == draft),
+        "gone with the tap"
+    );
+    assert_eq!(notice(&mut rt).as_deref(), Some(copy::REMOVED));
+    // Core agrees once its refresh lands.
+    run_until(&mut rt, "the removal", |s| {
+        s.core.as_ref().is_some_and(|c| {
+            c.tray_entries()
+                .is_ok_and(|l| !l.iter().any(|e| e.id == draft))
+        })
+    });
+    tap(&mut rt, "tray-notice-undo");
+    assert!(
+        rt.state.board.tray.iter().any(|e| e.id == draft),
+        "back with the tap"
+    );
+    run_until(&mut rt, "the restore", |s| {
+        s.core.as_ref().is_some_and(|c| {
+            c.tray_entries()
+                .is_ok_and(|l| l.iter().any(|e| e.id == draft))
+        })
+    });
+    run(&mut rt, 20);
+    assert!(tray_lists(&mut rt, "Draft reply"));
+}

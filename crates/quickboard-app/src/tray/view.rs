@@ -43,6 +43,8 @@ const HELP_DELAY: f64 = 1.0;
 struct Ctx {
     motion: Motion,
     reduced: bool,
+    /// The list just swapped: rows mount without their entrance.
+    swap: bool,
 }
 
 /// The panel.
@@ -54,6 +56,7 @@ pub fn tray_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let k = Ctx {
         motion,
         reduced: cx.is_reduced_motion(),
+        swap: s.tray_ui.swap,
     };
     let root = col()
         .key("tray")
@@ -69,11 +72,21 @@ pub fn tray_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 /// The card, posed by the open stage (TRY-07, TRY-08): closed it sits at opacity 0, 0.9 scale,
 /// 10 pt up from its top-right corner.
+///
+/// The pose plays as a one-shot keyframe sequence on a wrapper keyed per open and per close,
+/// not as springs on the card. Neither the hotkey nor the poll is input in this window, so Rune
+/// lands any spring they start at once (motion needs a cause), and showing a hidden window
+/// lands everything besides. A sequence on a new key plays out regardless, as Summon's does.
 fn card(s: &AppState, k: Ctx) -> El {
-    let (open, curve) = match s.tray_ui.stage {
-        Stage::Open => (true, k.motion.part("TRY-07", 0).enter),
-        Stage::Due | Stage::Armed => (false, Anim::INSTANT),
-        Stage::Closed | Stage::Closing { .. } => (false, k.motion.part("TRY-08", 0).exit),
+    let generation = s.tray_ui.generation;
+    let pose = match s.tray_ui.stage {
+        Stage::Due | Stage::Armed => el().key(format!("tray-pose-{generation}-due")).opacity(0.0),
+        Stage::Open => el()
+            .key(format!("tray-pose-{generation}-open"))
+            .sequence(pose_sequence(k.motion, true)),
+        Stage::Closed | Stage::Closing { .. } => el()
+            .key(format!("tray-pose-{generation}-close"))
+            .sequence(pose_sequence(k.motion, false)),
     };
     let mut body = col()
         .key("tray-card-body")
@@ -105,13 +118,6 @@ fn card(s: &AppState, k: Ctx) -> El {
         .h_full()
         .radius(radius::SHELL)
         .fill(color(literal::TRAY_CARD))
-        .origin(1.0, 0.0)
-        .opacity(if open { 1.0 } else { 0.0 })
-        .scale(if open { 1.0 } else { 0.9 })
-        .offset(0.0, if open { 0.0 } else { -10.0 })
-        .opacity_motion(curve)
-        .scale_motion(curve)
-        .offset_motion(curve)
         .child(body);
     if s.tray_ui.dropping {
         card = card.child(drop_overlay(k));
@@ -122,7 +128,44 @@ fn card(s: &AppState, k: Ctx) -> El {
     if s.tray_ui.menu.is_some() {
         card = card.child(ui::click_away()).children(menu(s, k));
     }
-    shadow(card, sh::TRAY_CARD)
+    pose.w_full()
+        .h_full()
+        .origin(1.0, 0.0)
+        .child(shadow(card, sh::TRAY_CARD))
+}
+
+/// TRY-07 (open) or TRY-08 (close) between the closed pose and rest, as a two-beat sequence:
+/// a spring becomes its sampled response as CSS `linear()` stops.
+fn pose_sequence(motion: Motion, open: bool) -> rune::Sequence {
+    use rune::Beat;
+    use std::sync::OnceLock;
+    static BEATS: [[OnceLock<&'static [Beat]>; 2]; 2] = [
+        [OnceLock::new(), OnceLock::new()],
+        [OnceLock::new(), OnceLock::new()],
+    ];
+    let beats = BEATS[motion.set as usize][usize::from(open)].get_or_init(|| {
+        let anim = if open {
+            motion.part("TRY-07", 0).enter
+        } else {
+            motion.part("TRY-08", 0).exit
+        };
+        let (duration, easing) = ui::bake(anim);
+        let closed = Beat::new(0.0).opacity(0.0).scale(0.9).translate(0.0, -10.0);
+        let beats = if open {
+            [closed, Beat::new(f64::from(duration)).easing(easing)]
+        } else {
+            [
+                Beat::new(0.0),
+                Beat {
+                    at: f64::from(duration),
+                    easing,
+                    ..closed
+                },
+            ]
+        };
+        Box::leak(Box::new(beats))
+    });
+    rune::Sequence::new(beats)
 }
 
 fn boot_note(boot: &Boot) -> El {
@@ -254,7 +297,10 @@ fn tab(s: &AppState, view: View, glyph: Icon, label: &str, count: usize, k: Ctx)
                 ),
         );
     }
-    b.on_press(move |s: &mut AppState| s.tray_show_view(view))
+    b.on_press(move |s: &mut AppState, tx: &mut Tx| {
+        s.tray_show_view(view);
+        tx.request_poll();
+    })
 }
 
 fn select_all(all: bool, k: Ctx) -> El {
@@ -509,7 +555,10 @@ fn lane_chip(
                 }),
         );
     }
-    let chip = chip.on_press(move |s: &mut AppState| s.tray_choose_lane(lane.clone()));
+    let chip = chip.on_press(move |s: &mut AppState, tx: &mut Tx| {
+        s.tray_choose_lane(lane.clone());
+        tx.request_poll();
+    });
     ui::press(chip, k.motion, k.reduced, "TRY-40", 0, 0.93)
 }
 
@@ -814,6 +863,8 @@ fn empty(glyph: Icon, title: &str, hint: &str, k: Ctx) -> El {
     }
     col()
         .key("tray-empty")
+        // TS renders empty states without motion: no default fade.
+        .transition(Transition::none())
         .role("status")
         .label(title.to_owned())
         .w_full()
@@ -942,6 +993,8 @@ fn history_off(k: Ctx) -> El {
         .on_press(|s: &mut AppState| s.tray_set_history(true));
     col()
         .key("tray-empty")
+        // TS renders empty states without motion: no default fade.
+        .transition(Transition::none())
         .role("status")
         .label(copy::HISTORY_OFF)
         .w_full()
@@ -974,7 +1027,7 @@ fn row_presence(e: El, k: Ctx, site_in: (&str, usize), site_out: (&str, usize)) 
             .combined(Transition::opacity()),
         Transition::scale(0.94).combined(Transition::opacity()),
     ))
-    .transition_motion(enter.enter, exit.exit)
+    .transition_motion(if k.swap { Anim::INSTANT } else { enter.enter }, exit.exit)
 }
 
 /// The green paste flash (TRY-36, TRY-60): opacity 0 → 1 → 0 over 0.9 s, scale 0.96 → 1.
@@ -1496,7 +1549,7 @@ fn clip_row(s: &AppState, clip: &Clip, k: Ctx) -> El {
                 false,
                 k,
             )
-            .on_press(move |s: &mut AppState| s.tray_stage_clip(tid.clone())),
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.tray_stage_clip(tid.clone(), tx)),
         )
         .child(
             action_button(format!("remove-{id}"), "Remove", Icon::X, c::FAINT, true, k)
@@ -1536,12 +1589,14 @@ fn footer_button(key: &str, label: &str, glyph: Option<Icon>, k: Ctx) -> El {
         .radius(t::FOOTER_BUTTON_RADIUS);
     if let Some(g) = glyph {
         let (size, stroke) = ic::FOOTER;
-        b = b.child(icon(g, size, stroke, c::MUTED));
+        b = b.child(icon(g, size, stroke, c::MUTED).transition(Transition::none()));
     }
+    // TS footer buttons and labels swap without motion (TRY-49, TRY-50): no default fades.
     b = b.child(
         text(label.to_owned())
             .font(font(tt::FOOTER))
-            .color(color(c::MUTED)),
+            .color(color(c::MUTED))
+            .transition(Transition::none()),
     );
     ui::hover(b, t::FOOTER_HOVER, k.motion)
 }
@@ -1549,6 +1604,7 @@ fn footer_button(key: &str, label: &str, glyph: Option<Icon>, k: Ctx) -> El {
 fn chevron(open: bool, k: Ctx, site: &str) -> El {
     let (size, stroke) = ic::FOOTER_CHEVRON;
     icon(Icon::ChevronDown, size, stroke, c::MUTED)
+        .transition(Transition::none())
         .rotate(if open { std::f32::consts::PI } else { 0.0 })
         .rotate_motion(k.motion.part(site, 0).enter)
 }
@@ -1622,14 +1678,22 @@ fn footer(s: &AppState, k: Ctx) -> Option<El> {
                 .py(t::FOOTER_BUTTON_PAD_Y)
                 .radius(t::FOOTER_BUTTON_RADIUS)
                 .fill(color(c::INK))
-                .child(icon(Icon::Check, size, stroke, c::ELEV))
+                .child(icon(Icon::Check, size, stroke, c::ELEV).transition(Transition::none()))
                 .child(
                     text(label)
                         .font(font(tt::FOOTER_STRONG))
-                        .color(color(c::ELEV)),
+                        .color(color(c::ELEV))
+                        .transition(Transition::none()),
                 )
                 .on_press(|s: &mut AppState, tx: &mut Tx| s.tray_save_to_board(tx));
-            bar = bar.child(ui::press(save, k.motion, k.reduced, "TRY-51", 1, 0.95));
+            bar = bar.child(ui::press(
+                save.transition(Transition::none()),
+                k.motion,
+                k.reduced,
+                "TRY-51",
+                1,
+                0.95,
+            ));
         }
         if s.tray_selected_count() > 0 && !s.board.lanes.is_empty() {
             let open = ui_.menu == Some(Menu::FooterMove);
@@ -1637,7 +1701,8 @@ fn footer(s: &AppState, k: Ctx) -> Option<El> {
                 .px(t::FOOTER_MOVE_PAD_X)
                 .gap(t::FOOTER_MOVE_GAP)
                 .child(chevron(open, k, "TRY-50"))
-                .on_press(|s: &mut AppState| s.tray_toggle_menu(Menu::FooterMove));
+                .on_press(|s: &mut AppState| s.tray_toggle_menu(Menu::FooterMove))
+                .transition(Transition::none());
             bar = bar.child(mv);
         }
         bar = bar.child(el().grow(1.0)).child(ui::press(
@@ -1811,7 +1876,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
         Menu::ClearClips => {
             let item = |key: &str, label: &str, tone, secs: Option<i64>| {
                 ui::menu_item(key.into(), None, label, tone, false, false, k.motion)
-                    .on_press(move |s: &mut AppState| s.tray_clear_clips(secs))
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| s.tray_clear_clips(secs, tx))
             };
             let surface = ui::menu_surface(
                 "clear-clips-menu",

@@ -182,11 +182,13 @@ pub enum Undo {
         lanes: Vec<String>,
         entry_lanes: Vec<(String, Option<String>)>,
         lane: Lane,
+        /// The Shelf as it was, to put the entries back on screen before core confirms.
+        entries: Vec<TrayEntry>,
     },
     /// Put moved entries back in their lanes.
     Move(Vec<(String, Option<String>)>),
-    /// Bring cleared clips back.
-    Clips(Vec<String>),
+    /// Bring cleared clips back (their ids, and the clips as they were).
+    Clips(Vec<String>, Vec<Clip>),
 }
 
 /// The in-panel notice (TRY-12, TRY-13).
@@ -250,6 +252,9 @@ pub struct TrayUi {
     pub stage: Stage,
     /// Bumped on every show, so matched pills never glide across opens.
     pub generation: u64,
+    /// The list just swapped (lane or view): rows mount at once in this commit, as the TS
+    /// list's rows do when their container is new. The next poll clears it.
+    pub swap: bool,
     /// The app frontmost when the Tray showed: where a paste goes.
     pub paste_target: Option<PasteTarget>,
     /// Text values of Board text Items and Shelf Item entries, read on press so a drag can
@@ -283,6 +288,7 @@ impl Default for TrayUi {
             busy: false,
             stage: Stage::Closed,
             generation: 0,
+            swap: false,
             paste_target: None,
             drag_text: HashMap::new(),
             thumbs: thumbs::TrayThumbs::default(),
@@ -599,6 +605,8 @@ impl AppState {
         self.tray_ui.menu = None;
         self.tray_ui.editing = None;
         self.tray_ui.stage = Stage::Closing { hide_at: None };
+        // The hotkey is no input in this window: without this the exit lands at once.
+        tx.animated();
         tx.request_poll();
         tx.wake_after(std::time::Duration::from_secs_f64(
             quickboard_theme::tray::HIDE_AFTER,
@@ -614,6 +622,7 @@ impl AppState {
     /// The app's poll: the entrance flip, the delayed hide, the notice and flash timers.
     pub fn tray_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        self.tray_ui.swap = false;
         match self.tray_ui.stage {
             Stage::Due if self.tray_open => {
                 self.tray_ui.stage = Stage::Armed;
@@ -636,11 +645,14 @@ impl AppState {
             }
             _ => {}
         }
+        let notice_exit = f64::from(ui::notice_exit_seconds(self.motion()));
         if let Some(n) = &mut self.tray_ui.notice {
             match n.until {
                 None => {
-                    n.until = Some(now + quickboard_theme::tray::NOTICE_SECONDS);
-                    tx.wake_at(now + quickboard_theme::tray::NOTICE_SECONDS);
+                    // Gone once its own timed exit has played (see `ui::notice`).
+                    let life = quickboard_theme::tray::NOTICE_SECONDS + notice_exit;
+                    n.until = Some(now + life);
+                    tx.wake_at(now + life);
                 }
                 Some(t) if now >= t => {
                     self.tray_ui.notice = None;
@@ -666,7 +678,20 @@ impl AppState {
             changed |= sheet.poll(now, tx);
         }
         changed |= self.commit_poll(now);
+        if changed {
+            // A poll is no input, so Rune would land these at once: the entrance flip, a
+            // notice or flash running out, the sheet closing.
+            tx.animated();
+        }
         changed
+    }
+
+    /// Animate a core refresh while the Tray shows it (its rows, the nudge or the commit
+    /// sheet): the change is the user's, though it arrives with no input (`core_link`).
+    pub fn tray_animate_refresh(&self, tx: &mut Tx) {
+        if self.tray_open || self.tray_ui.commit.is_some() || self.tray_nudge_shows() {
+            tx.animated();
+        }
     }
 
     /// A board refresh landed: drop selections, lanes and filters that no longer exist, and
@@ -728,6 +753,7 @@ impl AppState {
             return;
         }
         self.tray_ui.view = view;
+        self.tray_ui.swap = true;
         self.tray_ui.selected.clear();
         self.tray_ui.menu = None;
         if view == View::Board && self.tray_ui.board_env.is_none() {
@@ -737,6 +763,7 @@ impl AppState {
 
     /// A lane chip: filter, and clear the selection.
     pub fn tray_choose_lane(&mut self, lane: Lane) {
+        self.tray_ui.swap |= self.tray_ui.lane != lane;
         self.tray_ui.lane = lane;
         self.tray_ui.selected.clear();
     }
@@ -796,12 +823,25 @@ impl AppState {
         match edit.old {
             None if !name.is_empty() => {
                 let n = name.clone();
+                if !self.board.lanes.contains(&name) {
+                    self.board.lanes.push(name.clone());
+                }
                 self.tray_core(move |core| core.tray_add_lane(&n));
                 self.tray_choose_lane(Lane::Named(name));
             }
             Some(old) if !name.is_empty() && name != old => {
                 if self.tray_ui.lane == Lane::Named(old.clone()) {
                     self.tray_ui.lane = Lane::Named(name.clone());
+                }
+                for l in &mut self.board.lanes {
+                    if *l == old {
+                        *l = name.clone();
+                    }
+                }
+                for e in &mut self.board.tray {
+                    if e.lane.as_deref() == Some(old.as_str()) {
+                        e.lane = Some(name.clone());
+                    }
                 }
                 self.tray_core(move |core| core.tray_rename_lane(&old, &name));
             }
@@ -821,10 +861,18 @@ impl AppState {
             .filter(|e| e.lane.as_deref() == Some(name.as_str()))
             .map(|e| (e.id.clone(), e.lane.clone()))
             .collect();
+        let entries = self.board.tray.clone();
         let was_active = self.tray_ui.lane == Lane::Named(name.clone());
         if was_active {
             self.tray_choose_lane(Lane::All);
         }
+        self.board.lanes.retain(|l| *l != name);
+        for e in &mut self.board.tray {
+            if e.lane.as_deref() == Some(name.as_str()) {
+                e.lane = None;
+            }
+        }
+        self.tray_board_changed();
         self.tray_core(move |core| core.tray_remove_lane(&name));
         let lane = if was_active {
             self.tray_ui.lane.clone()
@@ -838,6 +886,7 @@ impl AppState {
                 lanes,
                 entry_lanes,
                 lane,
+                entries,
             }),
             tx,
         );
@@ -865,7 +914,10 @@ impl AppState {
             lanes,
             entry_lanes,
             lane: self.tray_ui.lane.clone(),
+            entries: self.board.tray.clone(),
         };
+        self.board.tray.retain(|e| e.id != id);
+        self.tray_board_changed();
         self.tray_core(move |core| core.tray_remove(&[id]));
         self.tray_notice(copy::REMOVED, Some(undo), tx);
     }
@@ -888,6 +940,7 @@ impl AppState {
             Some(l) => format!("Moved to {l}"),
             None => "Moved to Unsorted".into(),
         };
+        self.tray_set_lanes(ids.iter().map(|id| (id.clone(), lane.clone())));
         self.tray_core(move |core| core.tray_move(&ids, lane.as_deref()));
         self.tray_notice(&text, Some(Undo::Move(previous)), tx);
     }
@@ -912,9 +965,12 @@ impl AppState {
             lanes,
             entry_lanes,
             lane: self.tray_ui.lane.clone(),
+            entries: std::mem::take(&mut self.board.tray),
         };
+        self.board.lanes.clear();
         self.tray_ui.selected.clear();
         self.tray_choose_lane(Lane::All);
+        self.tray_board_changed();
         self.tray_core(|core| core.tray_clear().map(drop));
         self.tray_notice(&format!("{} cleared", plural(n, "item")), Some(undo), tx);
     }
@@ -930,12 +986,23 @@ impl AppState {
                 lanes,
                 entry_lanes,
                 lane,
+                entries,
             } => {
+                // Back on screen now, so the rows enter with this tap; core confirms.
+                for (i, e) in entries.into_iter().enumerate() {
+                    if !self.board.tray.iter().any(|x| x.id == e.id) {
+                        let at = i.min(self.board.tray.len());
+                        self.board.tray.insert(at, e);
+                    }
+                }
+                self.board.lanes = lanes.clone();
+                self.tray_set_lanes(entry_lanes.iter().cloned());
                 self.tray_core(move |core| core.tray_restore(&ids, Some(&lanes), &entry_lanes));
                 self.tray_ui.lane = lane;
                 self.tray_ui.selected.clear();
             }
             Undo::Move(previous) => {
+                self.tray_set_lanes(previous.iter().cloned());
                 self.tray_core(move |core| {
                     for (id, lane) in &previous {
                         core.tray_move(std::slice::from_ref(id), lane.as_deref())?;
@@ -943,7 +1010,18 @@ impl AppState {
                     Ok(())
                 });
             }
-            Undo::Clips(ids) => self.tray_core(move |core| core.restore_clips(&ids)),
+            Undo::Clips(ids, clips) => {
+                for c in clips {
+                    if !self.board.clips.iter().any(|x| x.id == c.id) {
+                        self.board.clips.push(c);
+                    }
+                }
+                self.board
+                    .clips
+                    .sort_by_key(|c| std::cmp::Reverse(c.captured_at));
+                self.tray_board_changed();
+                self.tray_core(move |core| core.restore_clips(&ids));
+            }
         }
         self.tray_notice(copy::RESTORED, None, tx);
     }
@@ -1054,18 +1132,24 @@ impl AppState {
     // --- Clipboard ------------------------------------------------------------------------------
 
     /// A clip's Stage: copy it onto the Shelf.
-    pub fn tray_stage_clip(&mut self, id: String) {
+    pub fn tray_stage_clip(&mut self, id: String, tx: &mut Tx) {
         let image = self
             .board
             .clips
             .iter()
             .any(|c| c.id == id && c.kind == ClipKind::Image);
+        // The notice enters with the tap (a later result can't animate in this window); a
+        // failure replaces it.
+        self.tray_notice(copy::STAGED, None, tx);
         self.tray_task(
             move |core| core.tray_add_clip(&id, None, false).map(drop),
             move |s, r, tx| match r {
-                Ok(()) => s.tray_notice(copy::STAGED, None, tx),
+                Ok(()) => {}
                 Err(_) if image => s.tray_notice(copy::STAGE_IMAGE_FAILED, None, tx),
-                Err(e) => s.status = Some(format!("Couldn't stage: {e}")),
+                Err(e) => {
+                    s.tray_ui.notice = None;
+                    s.status = Some(format!("Couldn't stage: {e}"));
+                }
             },
         );
     }
@@ -1088,25 +1172,39 @@ impl AppState {
     }
 
     pub fn tray_remove_clip(&mut self, id: String) {
+        self.board.clips.retain(|c| c.id != id);
+        self.tray_board_changed();
         self.tray_core(move |core| core.remove_clips(&[id]));
     }
 
     /// The Clear menu: clips from the last `seconds`, or all; Undo brings them back. Nothing
     /// happens when none match.
-    pub fn tray_clear_clips(&mut self, seconds: Option<i64>) {
+    pub fn tray_clear_clips(&mut self, seconds: Option<i64>, tx: &mut Tx) {
         self.tray_ui.menu = None;
         let since = seconds.map(|s| now_ms() - s * 1000);
-        self.tray_task(
-            move |core| core.clear_clips(since),
-            |s, r, tx| match r {
-                Ok(ids) if !ids.is_empty() => {
-                    let text = format!("{} cleared", plural(ids.len(), "clip"));
-                    s.tray_notice(&text, Some(Undo::Clips(ids)), tx);
-                }
-                Ok(_) => {}
-                Err(e) => s.status = Some(format!("Couldn't clear: {e}")),
-            },
-        );
+        // Off the screen with this tap (core confirms): the same rule core's clear applies.
+        let (gone, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.board.clips)
+            .into_iter()
+            .partition(|c| since.is_none_or(|t| c.captured_at >= t));
+        self.board.clips = kept;
+        if gone.is_empty() {
+            return;
+        }
+        self.tray_board_changed();
+        let ids: Vec<String> = gone.iter().map(|c| c.id.clone()).collect();
+        let text = format!("{} cleared", plural(ids.len(), "clip"));
+        self.tray_notice(&text, Some(Undo::Clips(ids, gone)), tx);
+        self.tray_core(move |core| core.clear_clips(since).map(drop));
+    }
+
+    /// Put entries in lanes on screen, before core confirms.
+    fn tray_set_lanes(&mut self, lanes: impl IntoIterator<Item = (String, Option<String>)>) {
+        for (id, lane) in lanes {
+            if let Some(e) = self.board.tray.iter_mut().find(|e| e.id == id) {
+                e.lane = lane;
+            }
+        }
+        self.tray_board_changed();
     }
 
     /// Pause / Resume History and the empty state's "Turn on".
@@ -1228,7 +1326,11 @@ impl AppState {
         let handle = self.handle.clone();
         let spawned = rune::task::spawn("quickboard-tray", move || {
             let r = f(&core);
-            handle.update(move |s, tx| done(s, r, tx));
+            handle.update(move |s, tx| {
+                // The result of something the user did in the Tray: animate it.
+                tx.animated();
+                done(s, r, tx)
+            });
         });
         if let Err(e) = spawned {
             let handle = self.handle.clone();

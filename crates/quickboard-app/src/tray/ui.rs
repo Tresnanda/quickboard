@@ -178,18 +178,27 @@ pub fn click_away() -> El {
 
 /// The ink notice at the card's bottom (TRY-12): its text and an optional Undo. A replacement
 /// swaps its text in place (TRY-13), so the element keeps one key.
+///
+/// It carries its own timed exit (TRY-13): a sequence on a wrapper keyed per notice holds it for
+/// 3.2 s and then plays TRY-12's exit, because the poll that clears it is no input in this
+/// window and would only snap it away. The poll removes it once that exit has played.
 pub fn notice(n: &Notice, motion: Motion) -> El {
     let m = motion.part("TRY-12", 0);
-    let mut r = row()
-        .key("tray-notice")
-        .role("status")
-        .label(n.text.clone())
+    let life = el()
+        .key(format!("tray-notice-life-{}", n.id))
+        .transition(Transition::none())
         .pin(
             Some(t::NOTICE_INSET),
             None,
             Some(t::NOTICE_INSET),
             Some(t::NOTICE_INSET),
         )
+        .sequence(notice_exit_sequence(motion));
+    let mut r = row()
+        .key("tray-notice")
+        .role("status")
+        .label(n.text.clone())
+        .w_full()
         .gap(t::NOTICE_GAP)
         .justify_center()
         .items_center()
@@ -233,5 +242,57 @@ pub fn notice(n: &Notice, motion: Motion) -> El {
                 .on_press(|s: &mut AppState, tx: &mut Tx| s.tray_undo(tx)),
         );
     }
-    shadow(r, t::NOTICE)
+    life.child(shadow(r, t::NOTICE))
+}
+
+/// How long a notice's timed exit takes to play out.
+pub fn notice_exit_seconds(motion: Motion) -> f32 {
+    bake(motion.part("TRY-12", 0).exit).0
+}
+
+fn notice_exit_sequence(motion: Motion) -> rune::Sequence {
+    use rune::Beat;
+    use std::sync::OnceLock;
+    static BEATS: [OnceLock<&'static [Beat]>; 2] = [OnceLock::new(), OnceLock::new()];
+    let beats = BEATS[motion.set as usize].get_or_init(|| {
+        let (d, easing) = bake(motion.part("TRY-12", 0).exit);
+        let gone = Beat::new(f64::from(d))
+            .opacity(0.0)
+            .scale(0.97)
+            .translate(0.0, 8.0);
+        // Held well past the poll's removal; released (rather than holding the last beat) so
+        // that under Reduce Motion, where a one-shot doesn't play, the notice stays visible.
+        Box::leak(Box::new([
+            Beat::new(0.0),
+            gone.easing(easing),
+            Beat {
+                at: f64::from(d) + 5.0,
+                ..gone
+            },
+        ]))
+    });
+    rune::Sequence::new(beats)
+        .release()
+        .delay(t::NOTICE_SECONDS)
+}
+
+/// A curve as a duration and an easing a sequence beat can carry: a spring becomes its sampled
+/// response as CSS `linear()` stops (leaked: callers cache per motion set).
+pub fn bake(anim: Anim) -> (f32, rune::Easing) {
+    use rune::{Curve, Easing};
+    match anim.curve {
+        Curve::Tween { duration, easing } => (duration, easing),
+        Curve::Spring(spring) => {
+            const STOPS: usize = 32;
+            let d = spring.settling_duration(0.001).max(0.01);
+            let stops: Vec<[f32; 2]> = (0..=STOPS)
+                .map(|i| {
+                    let x = i as f32 / STOPS as f32;
+                    [x, spring.sample(0.0, 0.0, 1.0, x * d).0]
+                })
+                .collect();
+            (d, Easing::Piecewise(Box::leak(stops.into_boxed_slice())))
+        }
+        _ => (0.001, Easing::Linear),
+    }
 }

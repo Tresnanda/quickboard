@@ -63,7 +63,10 @@ fn connect(handle: AppHandle<AppState>, opened: Opened) {
         let changes = std::mem::take(&mut *lock(&pending));
         if !changes.is_empty() {
             let patch = Board::refetch(&core, &changes);
-            service_handle.update(move |s, _| s.apply_patch(patch));
+            service_handle.update(move |s, tx| {
+                s.apply_patch(patch);
+                s.tray_animate_refresh(tx);
+            });
         }
         ControlFlow::Continue(())
     });
