@@ -1,0 +1,26 @@
+[package]
+name = "quickboard-core"
+version = "0.1.0"
+description = "UI-free domain core of Quickboard: encrypted store, blobs, staging and the platform seams."
+edition = "2021"
+publish = false
+
+# No UI, Tauri or OS-specific dependency may ever be added here (ADR 0003/0004):
+# platform work goes behind the traits in `platform`, implemented by the apps.
+# Every version is exact-pinned per the supply-chain rules.
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.128"
+
+# AES-256-GCM authenticated encryption. aes-gcm 0.10.3 + rand 0.8.5 are a
+# known-compatible stable pair (aes-gcm's getrandom feature aligns with rand 0.8).
+aes-gcm = "=0.10.3"
+rand = "=0.8.5"
+
+# data: URL encoding/decoding for image covers and webview drops.
+base64 = "=0.22.1"
+
+# Encrypted SQLite item store. `bundled` statically links libsqlite3 (no system
+# dep needed); uuid v4 for item ids.
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
+uuid = { version = "=1.10.0", features = ["v4"] }

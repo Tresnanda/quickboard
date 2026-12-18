@@ -1,20 +1,13 @@
-// Retained for Plan 3 confidential gate (biometric_roundtrip used by Plan 3 unlock flow).
+// Domain logic, persistence and crypto live in the `quickboard-core` crate;
+// this crate holds the Tauri/AppKit shell and the macOS platform seams.
+
+// The Touch ID `Authorizer` (LocalAuthentication, ADR 0001).
 mod confidential;
 
-// Plan 2, Task 4: AES-256-GCM crypto core.
-pub mod crypto;
-
-// Plan 2, Task 5: persist the Data Encryption Key in the OS keyring.
+// The keyring-backed DEK `KeyProvider`.
 pub mod keyring_dek;
 
-// Plan 2, Task 6: item data model and encrypted SQLite store.
-pub mod model;
-pub mod store;
-
-// Plan 2, Task 2: encrypted file-blob storage.
-pub mod blobs;
-
-// Plan 2, Task 7: core IPC commands wired to the encrypted store.
+// IPC commands: thin wrappers over `quickboard_core::Core`.
 pub mod commands;
 
 // Phase 1 "Summon anywhere": macOS focus capture/restore for the panel.
@@ -65,24 +58,23 @@ pub fn run() {
         )
         .setup(|app| {
             use tauri::Manager;
-            // Load (or create) the Data Encryption Key from the OS keyring.
-            let key = keyring_dek::load_or_create_dek("quickboard")
-                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            // Resolve the app data + temp directories core keeps its files in.
+            let paths = quickboard_core::Paths {
+                data_dir: app.path().app_data_dir()
+                    .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?,
+                temp_dir: app.path().temp_dir()
+                    .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?,
+            };
 
-            // Resolve the app data directory and ensure it exists.
-            let app_data_dir = app.path().app_data_dir()
+            // Open the core: load (or, ONLY on "no entry", create) the DEK from the
+            // OS keyring, ensure the data dir exists, open the encrypted store.
+            let keys = keyring_dek::KeyringKeyProvider::new("quickboard")
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
-            std::fs::create_dir_all(&app_data_dir)
-                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+            let core = quickboard_core::Core::open(paths, &keys)
+                .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
 
-            // Open the encrypted SQLite store.
-            let db_path = app_data_dir.join("quickboard.db");
-            let db_path_str = db_path.to_string_lossy().into_owned();
-            let store = store::Store::open(&db_path_str, key)
-                .map_err(|e| Box::<dyn std::error::Error>::from(e))?;
-
-            // Register the store as managed state (wrapped in a Mutex for thread safety).
-            app.manage(std::sync::Mutex::new(store));
+            // Register the core as managed state; commands share it via the Arc.
+            app.manage(std::sync::Arc::new(core));
 
             // Global hotkey: ⌥Space summons the quick-find panel over any app.
             #[cfg(desktop)]

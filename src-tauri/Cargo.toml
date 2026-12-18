@@ -34,11 +34,10 @@ tauri-plugin-dialog = "=2.7.1"
 tauri-plugin-updater = "=2.10.1"
 tauri-plugin-process = "=2.3.1"
 
-# Crypto core (Plan 2, Task 4): AES-256-GCM authenticated encryption.
-# Exact-pinned per supply-chain rules. aes-gcm 0.10.3 + rand 0.8.5 are a
-# known-compatible stable pair (aes-gcm's getrandom feature aligns with rand 0.8).
-aes-gcm = "=0.10.3"
-rand = "=0.8.5"
+# Domain core: encrypted store, blobs, staging, the Confidential gate and the
+# platform traits this crate implements (keyring KeyProvider, Touch ID
+# Authorizer). Crypto (aes-gcm, rand) and storage (rusqlite, uuid) moved there.
+quickboard-core = { path = "../crates/quickboard-core" }
 
 # DEK persistence (Plan 2, Task 5): store the Data Encryption Key in the OS
 # keyring (macOS login keychain via the `apple-native` backend). keyring 3.2.0
@@ -48,12 +47,6 @@ rand = "=0.8.5"
 keyring = { version = "=3.2.0", features = ["apple-native"] }
 base64 = "=0.22.1"
 
-# Item store (Plan 2, Task 6): encrypted SQLite persistence.
-# rusqlite bundled = statically links libsqlite3 (no system dep needed).
-# serde derive already pulled in above; uuid v4 for item IDs.
-# All exact-pinned per supply-chain rules.
-rusqlite = { version = "=0.32.1", features = ["bundled"] }
-uuid = { version = "=1.10.0", features = ["v4"] }
 tauri-plugin-global-shortcut = "2.3.2"
 enigo = "0.6.1"
 objc2 = "0.6.4"

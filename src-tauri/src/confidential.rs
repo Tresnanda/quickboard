@@ -39,7 +39,7 @@ use robius_authentication::{
 /// The live Confidential gate: callers require a successful return before
 /// decrypting or releasing a confidential item.
 #[cfg(target_os = "macos")]
-pub fn biometric_roundtrip() -> Result<bool, String> {
+pub fn biometric_roundtrip(reason: &str) -> Result<bool, String> {
     // Build a policy that requests biometrics (Touch ID). We also allow the
     // device-password fallback so a Mac without an enrolled finger (or after
     // too many failed scans) can still satisfy the prompt. On macOS the
@@ -53,8 +53,7 @@ pub fn biometric_roundtrip() -> Result<bool, String> {
     // `Text` is platform-agnostic, so all three platform fields must be
     // populated even though only `apple` is shown on macOS. The macOS Touch ID
     // prompt renders this as "<app> is trying to <text>", so phrase it as a
-    // verb phrase / reason.
-    let reason = "Unlock your confidential items";
+    // verb phrase / reason (core passes `gate::UNLOCK_REASON`).
     let text = Text {
         android: AndroidText {
             title: reason,
@@ -78,6 +77,19 @@ pub fn biometric_roundtrip() -> Result<bool, String> {
 /// Non-macOS fallback so the crate still compiles on other targets.
 /// macOS-only; elsewhere it is simply unsupported.
 #[cfg(not(target_os = "macos"))]
-pub fn biometric_roundtrip() -> Result<bool, String> {
+pub fn biometric_roundtrip(_reason: &str) -> Result<bool, String> {
     Err("biometric spike is only supported on macOS".to_string())
+}
+
+/// The macOS [`quickboard_core::platform::Authorizer`]: Touch ID via [`biometric_roundtrip`]. Blocks while
+/// the system prompt is up, so callers run gated core operations on a blocking
+/// worker, never on the main thread.
+pub struct TouchId;
+
+impl quickboard_core::platform::Authorizer for TouchId {
+    fn authorize(&self, reason: &str) -> Result<(), quickboard_core::platform::AuthError> {
+        biometric_roundtrip(reason)
+            .map(|_| ())
+            .map_err(quickboard_core::platform::AuthError)
+    }
 }
