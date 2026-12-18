@@ -1,8 +1,16 @@
 //! The renderers: determinism, seeds, and Dither's fidelity to
-//! `dither-shot.ts`. The golden values were computed by running the script's
+//! `dither-shot.ts`. The script's golden values were computed by running its
 //! own functions (extracted verbatim, types stripped) under Node 26.
+//!
+//! Dither's palette intentionally departs from the script since the owner's
+//! 2026-12-19 review (deeper tinted dark ends, a hue turn along the ramp):
+//! the script's `palette()` lives on below as [`script_palette`], to keep
+//! checking the parts that still follow the script (`hsl`, the ramp curves,
+//! the drawing loop with its hash and Bayer dither, the hue sampler), and
+//! the new palette has its own pinned values and checks.
 
 use super::dither::{self, DitherPalette, Hue};
+use super::math::pow;
 use super::*;
 
 fn spec(style: CoverStyle, seed: u64) -> CoverSpec {
@@ -54,7 +62,7 @@ fn different_seeds_give_different_bytes() {
 /// [`RENDERER_VERSION`] and update these.
 #[test]
 fn renders_are_pinned() {
-    assert_eq!(RENDERER_VERSION, 1);
+    assert_eq!(RENDERER_VERSION, 2);
     let silk = render(&spec(CoverStyle::Silk, seed_for("Work")));
     let dither = render(&spec(CoverStyle::Dither, seed_for("Work")));
     assert_eq!(
@@ -63,8 +71,8 @@ fn renders_are_pinned() {
     );
 }
 
-const SILK_FINGERPRINT: u64 = 11_948_475_342_942_536_853;
-const DITHER_FINGERPRINT: u64 = 5_570_832_831_304_924_351;
+const SILK_FINGERPRINT: u64 = 15_768_985_920_153_864_004;
+const DITHER_FINGERPRINT: u64 = 4_515_479_159_602_628_896;
 
 #[test]
 fn silk_is_opaque_pastel_and_grainy_without_banding() {
@@ -131,9 +139,47 @@ fn violet_hue() -> Hue {
     Hue { h: 253.33, s: 0.4 }
 }
 
+/// The script's `palette()`: what [`DitherPalette::from_hue`] was before
+/// the 2026-12-19 review, and still its anchors.
+struct ScriptPalette {
+    top: Rgb,
+    mid: Rgb,
+    bottom: Rgb,
+    glow: Rgb,
+}
+
+fn script_palette(Hue { h, s: sat }: Hue) -> ScriptPalette {
+    let vivid = (0.35 + sat * 1.4).min(1.0);
+    ScriptPalette {
+        top: dither::hsl(h - 28.0, 0.22 + vivid * 0.12, 0.83),
+        mid: dither::hsl(h + 6.0, 0.38 + vivid * 0.26, 0.55),
+        bottom: dither::hsl(h + 14.0, 0.5 + vivid * 0.2, 0.19),
+        glow: dither::hsl(h - 10.0, 0.5, 0.86),
+    }
+}
+
+/// The script's ramp: its stops mixed in sRGB.
+fn script_ramp(p: &ScriptPalette) -> [Rgb; dither::STEPS] {
+    std::array::from_fn(|i| {
+        let u = i as f64 / (dither::STEPS - 1) as f64;
+        if u < dither::MID {
+            dither::mix(p.top, p.mid, pow(u / dither::MID, dither::TOP_CURVE))
+        } else {
+            dither::mix(
+                p.mid,
+                p.bottom,
+                pow(
+                    (u - dither::MID) / (1.0 - dither::MID),
+                    dither::BOTTOM_CURVE,
+                ),
+            )
+        }
+    })
+}
+
 #[test]
-fn palette_and_ramp_match_the_script() {
-    let p = DitherPalette::from_hue(violet_hue());
+fn hsl_and_the_ramp_curves_match_the_script() {
+    let p = script_palette(violet_hue());
     // hsl() is plain arithmetic: equal to the last bit.
     assert_eq!(p.top, [197.37918, 204.35761097999998, 225.92082]);
     assert_eq!(p.mid, [115.08485835000005, 69.49515000000001, 211.00485]);
@@ -143,7 +189,7 @@ fn palette_and_ramp_match_the_script() {
         [203.43134999999998, 201.45000000000002, 237.14999999999998]
     );
     // The ramp's curves use pow, here our own: equal to ~1e-12.
-    let ramp = dither::ramp(&p);
+    let ramp = script_ramp(&p);
     for (i, v) in [
         (0, [197.37918, 204.35761097999998, 225.92082]),
         (
@@ -172,6 +218,96 @@ fn palette_and_ramp_match_the_script() {
     }
 }
 
+/// The palette since the 2026-12-19 review, pinned (OKLab stops; sRGB ramp
+/// shades). Changing it on purpose: bump [`RENDERER_VERSION`].
+#[test]
+fn the_dither_palette_is_pinned() {
+    let p = DitherPalette::from_hue(violet_hue());
+    let lab = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12);
+    for (got, want) in [
+        (p.top, VIOLET_TOP),
+        (p.mid, VIOLET_MID),
+        (p.bottom, VIOLET_BOTTOM),
+    ] {
+        assert!(lab(got, want), "{got:?} vs {want:?}");
+    }
+    assert_eq!(p.glow, script_palette(violet_hue()).glow);
+    let ramp = dither::ramp(&p);
+    for (i, v) in VIOLET_RAMP {
+        assert!(close(ramp[i], v, 1e-9), "ramp[{i}] {:?} vs {v:?}", ramp[i]);
+    }
+}
+
+const VIOLET_TOP: [f64; 3] = [
+    0.8476265551577281,
+    0.010194112627459506,
+    -0.02920490781741416,
+];
+const VIOLET_MID: [f64; 3] = [
+    0.5245628941383507,
+    0.07925605809982104,
+    -0.18938891988540554,
+];
+const VIOLET_BOTTOM: [f64; 3] = [
+    0.3115042137577801,
+    0.09532123016062401,
+    -0.14617459086312895,
+];
+const VIOLET_RAMP: [(usize, [f64; 3]); 4] = [
+    (
+        0,
+        [203.8259781204939, 202.10899564803123, 224.51125661298803],
+    ),
+    (
+        13,
+        [166.13192174688783, 153.69712000541563, 222.23495826119893],
+    ),
+    (
+        24,
+        [112.1994498522368, 65.32355134162704, 204.92545230738173],
+    ),
+    (39, [67.2596541867169, 0.0, 113.91573340425218]),
+];
+
+/// OKLCH lightness, chroma and hue (degrees) of an sRGB colour.
+fn lch(rgb: Rgb) -> (f64, f64, f64) {
+    let [l, a, b] = oklab::from_srgb(rgb);
+    (
+        l,
+        oklab::chroma([l, a, b]),
+        b.atan2(a).to_degrees().rem_euclid(360.0),
+    )
+}
+
+/// The owner's review: the dark end is a deeper, still saturated version of
+/// the tint (never near-black, never olive for the warm ones), and the hue
+/// turns gently along the ramp.
+#[test]
+fn dither_ramps_deepen_into_the_tint_and_turn_gently() {
+    for t in Tint::ALL {
+        let ramp = dither::ramp(&DitherPalette::from_hue(t.hue()));
+        let (band, bottom) = (lch(ramp[24]), lch(ramp[dither::STEPS - 1]));
+        let top = lch(ramp[0]);
+        assert!(bottom.0 > 0.29, "{t:?}: bottom lightness {}", bottom.0);
+        assert!(bottom.1 > 0.05, "{t:?}: bottom chroma {}", bottom.1);
+        let turn = |a: f64, b: f64| (b - a + 540.0).rem_euclid(360.0) - 180.0;
+        let total = turn(top.2, band.2) + turn(band.2, bottom.2);
+        assert!(
+            (8.0..=32.0).contains(&total.abs()),
+            "{t:?}: hue turns {total}° top to bottom"
+        );
+        match t {
+            // Warm: towards red, and the deep end stays amber, rust or
+            // cocoa (below yellow's ~90°, far from olive).
+            Tint::Sand | Tint::Amber | Tint::Clay | Tint::Stone | Tint::Rose => {
+                assert!(total < 0.0, "{t:?} turns {total}°");
+                assert!(bottom.2 < 70.0, "{t:?}: deep end hue {}", bottom.2);
+            }
+            _ => assert!(total > 0.0, "{t:?} turns {total}°"),
+        }
+    }
+}
+
 #[test]
 fn to_hue_matches_the_script() {
     for (rgb, h, s) in [
@@ -189,11 +325,13 @@ fn to_hue_matches_the_script() {
 }
 
 /// Pixels of the script's own 356×264 render for hue 253.33, saturation
-/// 0.4. (The whole image was also compared byte for byte for six hue/size
-/// pairs up to 1200×800 while porting: identical.)
+/// 0.4, drawn from the script's palette: the drawing loop (glow, hash,
+/// Bayer) is still the script's. (The whole image was also compared byte
+/// for byte for six hue/size pairs up to 1200×800 while porting.)
 #[test]
 fn dither_pixels_match_the_script() {
-    let px = dither::render(&DitherPalette::from_hue(violet_hue()), 356, 264, (0, 0));
+    let p = script_palette(violet_hue());
+    let px = dither::render_ramp(&script_ramp(&p), p.glow, 356, 264, (0, 0));
     for (x, y, rgba) in [
         (0, 0, [197, 204, 226, 255]),
         (355, 0, [197, 204, 226, 255]),
