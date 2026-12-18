@@ -1,0 +1,41 @@
+[package]
+name = "quickboard-app"
+version = "0.1.0"
+description = "Quickboard's native app shell on Rune (M2): three windows over one quickboard-core."
+edition = "2021"
+publish = false
+
+# `rune bundle` names CFBundleExecutable after the cargo bin (M0b), so the bin is `quickboard`.
+[[bin]]
+name = "quickboard"
+path = "src/main.rs"
+
+[lib]
+name = "quickboard_app"
+path = "src/lib.rs"
+
+# Every Rune line lives in this crate (ADR 0002). Rune is pinned to the exact rev M0b tested on the
+# Mac; every Rune crate used must share this URL and rev. Bump on purpose (spec #7).
+# Every other version is exact-pinned per the supply-chain rules.
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d" }
+quickboard-core = { path = "../quickboard-core" }
+
+# The DEK is stored base64 in the credential store, the same text the Tauri app's keyring entry
+# holds, so the dogfood import copies it byte for byte.
+base64 = "=0.22.1"
+
+# Wipes the DEK copy `--import-from` holds while it moves it between keychain services.
+zeroize = "=1.9.0"
+
+# Debug `--demo` mode, tests and the import's staging folder: temp folders removed on drop.
+tempfile = "=3.27.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Touch ID via LocalAuthentication (ADR 0001), the approach the Tauri app's `confidential.rs`
+# uses. Works unsigned, needs no keychain entitlement.
+robius-authentication = "=0.1.1"
+# Paste-at-cursor: the frontmost app (NSWorkspace), re-activation (NSRunningApplication) and a
+# synthetic ⌘V (CGEvent). Same versions the Tauri app already locks.
+objc2-app-kit = "=0.3.2"
+core-graphics = "=0.25.0"
