@@ -51,6 +51,29 @@ pub fn pointer_display() -> Option<rune::NativeDisplayId> {
     }
 }
 
+/// Whether this app may post keystrokes (paste at cursor): `AXIsProcessTrusted` on macOS; true
+/// elsewhere, where there's no such gate to show a banner for.
+pub fn accessibility_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::accessibility_trusted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Open System Settings at Privacy › Accessibility (macOS; nothing elsewhere).
+pub fn open_accessibility_settings() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn();
+    }
+}
+
 /// The platform pieces one running app uses.
 #[derive(Clone)]
 pub struct Platform {

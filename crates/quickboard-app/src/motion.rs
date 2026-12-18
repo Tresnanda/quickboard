@@ -166,6 +166,27 @@ fn logical_duration(c: Curve) -> f32 {
     c.logical_duration()
 }
 
+/// A curve as a duration and an easing a sequence beat can carry: a spring becomes its sampled
+/// response as CSS `linear()` stops (leaked: callers cache per motion set).
+pub fn bake(anim: Anim) -> (f32, rune::Easing) {
+    use rune::{Curve, Easing};
+    match anim.curve {
+        Curve::Tween { duration, easing } => (duration, easing),
+        Curve::Spring(spring) => {
+            const STOPS: usize = 32;
+            let d = spring.settling_duration(0.001).max(0.01);
+            let stops: Vec<[f32; 2]> = (0..=STOPS)
+                .map(|i| {
+                    let x = i as f32 / STOPS as f32;
+                    [x, spring.sample(0.0, 0.0, 1.0, x * d).0]
+                })
+                .collect();
+            (d, Easing::Piecewise(Box::leak(stops.into_boxed_slice())))
+        }
+        _ => (0.001, Easing::Linear),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

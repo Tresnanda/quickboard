@@ -64,6 +64,9 @@ fn connect(handle: AppHandle<AppState>, opened: Opened) {
         if !changes.is_empty() {
             let patch = Board::refetch(&core, &changes);
             service_handle.update(move |s, tx| {
+                // Data a user's action changed (a pin, an add, a delete) moves on screen as the
+                // reference's lists did, though no input in the window caused this commit.
+                tx.animated();
                 s.apply_patch(patch);
                 s.tray_animate_refresh(tx);
             });

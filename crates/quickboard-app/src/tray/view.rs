@@ -21,11 +21,12 @@ use rune::{
     Transition, Tx,
 };
 
-use super::ui::{self, ItemTone};
 use super::{copy, ClipType, Lane, Menu, Row, Stage, View};
 use crate::motion::Motion;
 use crate::state::{AppState, Boot};
 use crate::style::{color, font, icon, shadow};
+use crate::ui::menu::{self, ItemTone};
+use crate::ui::{handler, Fx};
 
 /// The lane name field's key.
 pub const LANE_INPUT_KEY: &str = "lane-input";
@@ -43,19 +44,18 @@ const HELP_DELAY: f64 = 1.0;
 struct Ctx {
     motion: Motion,
     reduced: bool,
+    fx: Fx,
     /// The list just swapped: rows mount without their entrance.
     swap: bool,
 }
 
 /// The panel.
 pub fn tray_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let motion = s.motion();
-    if motion.reduce {
-        cx.reduced_motion(true);
-    }
+    let fx = Fx::new(s, cx);
     let k = Ctx {
-        motion,
-        reduced: cx.is_reduced_motion(),
+        motion: fx.motion,
+        reduced: fx.reduced,
+        fx,
         swap: s.tray_ui.swap,
     };
     let root = col()
@@ -123,10 +123,19 @@ fn card(s: &AppState, k: Ctx) -> El {
         card = card.child(drop_overlay(k));
     }
     if let Some(n) = &s.tray_ui.notice {
-        card = card.child(ui::notice(n, k.motion));
+        card = card.child(crate::ui::notice::notice(
+            n.id,
+            &n.text,
+            n.undo.as_ref().map(|_| handler(|s, tx| s.tray_undo(tx))),
+            k.motion,
+        ));
     }
     if s.tray_ui.menu.is_some() {
-        card = card.child(ui::click_away()).children(menu(s, k));
+        card = card
+            .child(menu::click_away("tray-menu-away", |s| {
+                s.tray_ui.menu = None
+            }))
+            .children(menu(s, k));
     }
     pose.w_full()
         .h_full()
@@ -149,7 +158,7 @@ fn pose_sequence(motion: Motion, open: bool) -> rune::Sequence {
         } else {
             motion.part("TRY-08", 0).exit
         };
-        let (duration, easing) = ui::bake(anim);
+        let (duration, easing) = crate::motion::bake(anim);
         let closed = Beat::new(0.0).opacity(0.0).scale(0.9).translate(0.0, -10.0);
         let beats = if open {
             [closed, Beat::new(f64::from(duration)).easing(easing)]
@@ -342,9 +351,9 @@ fn select_all(all: bool, k: Ctx) -> El {
     let b = if all {
         b
     } else {
-        ui::hover(b, overlay::HOVER_STRONG, k.motion)
+        k.fx.hover_fill_at(b, overlay::HOVER_STRONG, "TRY-41")
     };
-    ui::press(b, k.motion, k.reduced, "TRY-18", 0, 0.9)
+    k.fx.press_site(b, 0.9, "TRY-18", 0)
 }
 
 fn close_button(k: Ctx) -> El {
@@ -360,8 +369,8 @@ fn close_button(k: Ctx) -> El {
         .hover_group()
         .child(icon(Icon::X, size, stroke, c::FAINT).group_color(color(c::INK)))
         .on_press(|s: &mut AppState, tx: &mut Tx| s.tray_close(tx));
-    let b = ui::hover(b, overlay::HOVER_STRONG, k.motion);
-    ui::press(b, k.motion, k.reduced, "TRY-19", 1, 0.88)
+    let b = k.fx.hover_fill_at(b, overlay::HOVER_STRONG, "TRY-41");
+    k.fx.press_site(b, 0.88, "TRY-19", 1)
 }
 
 // --- Sub-bars (TRY-20 to TRY-23, TRY-40 to TRY-45, TRY-55, TRY-56) -----------------------
@@ -484,7 +493,7 @@ fn lane_bar(s: &AppState, k: Ctx) -> El {
             .hover_group()
             .child(icon(Icon::Plus, size, stroke, c::MUTED).group_color(color(c::INK)))
             .on_press(|s: &mut AppState, tx: &mut Tx| s.tray_edit_lane(None, tx));
-        bar = bar.child(ui::hover(add, t::CHIP_HOVER, k.motion));
+        bar = bar.child(k.fx.hover_fill_at(add, t::CHIP_HOVER, "TRY-41"));
     }
     bar
 }
@@ -528,7 +537,8 @@ fn lane_chip(
                 .matched_motion(pill_m.enter_spring()),
         );
     } else {
-        chip = ui::hover(chip.fill(color(t::CHIP_FILL)), t::CHIP_HOVER, k.motion);
+        chip =
+            k.fx.hover_fill_at(chip.fill(color(t::CHIP_FILL)), t::CHIP_HOVER, "TRY-41");
     }
     chip = chip.child(chip_body(glyph, label, count, active, t::LANE_LABEL_MAX));
     if let (true, Lane::Named(name)) = (manageable, &lane) {
@@ -559,7 +569,7 @@ fn lane_chip(
         s.tray_choose_lane(lane.clone());
         tx.request_poll();
     });
-    ui::press(chip, k.motion, k.reduced, "TRY-40", 0, 0.93)
+    k.fx.press_site(chip, 0.93, "TRY-40", 0)
 }
 
 /// The lane name field (TRY-43): Enter or blur commits, Escape cancels.
@@ -641,9 +651,9 @@ fn cat_chip(key: String, label: &str, count: usize, active: bool, k: Ctx) -> El 
     let chip = if active {
         chip
     } else {
-        ui::hover(chip, t::CHIP_HOVER, k.motion)
+        k.fx.hover_fill_at(chip, t::CHIP_HOVER, "TRY-41")
     };
-    ui::press(chip, k.motion, k.reduced, "TRY-56", 0, 0.93)
+    k.fx.press_site(chip, 0.93, "TRY-56", 0)
 }
 
 fn clip_bar(s: &AppState, k: Ctx) -> El {
@@ -788,7 +798,7 @@ fn board_bar(s: &AppState, k: Ctx) -> El {
         .pb(t::BAR_PAD_BOTTOM)
         .items_center()
         .scroll_x()
-        .child(ui::hover(picker, t::CHIP_HOVER, k.motion))
+        .child(k.fx.hover_fill_at(picker, t::CHIP_HOVER, "TRY-41"))
         .child(
             cat_chip("cat-all".into(), "All", env_count, cats.is_empty(), k)
                 .on_press(|s: &mut AppState| s.tray_ui.board_cats.clear()),
@@ -1014,7 +1024,7 @@ fn history_off(k: Ctx) -> El {
                 .font(font(tt::EMPTY_HINT))
                 .color(color(c::FAINT)),
         )
-        .child(ui::press(turn_on, k.motion, k.reduced, "TRY-58", 0, 0.96))
+        .child(k.fx.press_site(turn_on, 0.96, "TRY-58", 0))
 }
 
 /// A row's enter and exit (TRY-26, TRY-27; TRY-59 for clips).
@@ -1158,7 +1168,7 @@ fn action_button(key: String, label: &str, glyph: Icon, ink: Rgba, danger: bool,
         .hover_fill(color(t::ACTION_HOVER))
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .child(g);
-    ui::press(b, k.motion, k.reduced, "TRY-38", 2, 0.85)
+    k.fx.press_site(b, 0.85, "TRY-38", 2)
 }
 
 fn tray_row(s: &AppState, r: Row, any_selected: bool, lanes: bool, k: Ctx) -> El {
@@ -1382,7 +1392,7 @@ fn tray_row(s: &AppState, r: Row, any_selected: bool, lanes: bool, k: Ctx) -> El
     if can_paste {
         let pid = id.clone();
         e = e.on_press(move |s: &mut AppState, tx: &mut Tx| s.tray_paste_row(pid.clone(), tx));
-        e = ui::press(e, k.motion, k.reduced, "TRY-30", 0, 0.985);
+        e = k.fx.press_site(e, 0.985, "TRY-30", 0);
     }
     if can_drag {
         let (did, sid, pid) = (id.clone(), id.clone(), id.clone());
@@ -1425,7 +1435,7 @@ fn row_move_button(id: &str, open: bool, k: Ctx) -> El {
                 .rotate_motion(chevron.enter),
         )
         .on_press(move |s: &mut AppState| s.tray_toggle_menu(Menu::RowMove(mid.clone())));
-    ui::hover(b, t::CHIP_HOVER, k.motion)
+    k.fx.hover_fill_at(b, t::CHIP_HOVER, "TRY-41")
 }
 
 fn clip_row(s: &AppState, clip: &Clip, k: Ctx) -> El {
@@ -1558,7 +1568,7 @@ fn clip_row(s: &AppState, clip: &Clip, k: Ctx) -> El {
     e = e.child(actions);
     let cid = id.clone();
     e = e.on_press(move |s: &mut AppState, tx: &mut Tx| s.tray_paste_clip(cid.clone(), tx));
-    e = ui::press(e, k.motion, k.reduced, "TRY-30", 0, 0.985);
+    e = k.fx.press_site(e, 0.985, "TRY-30", 0);
     if can_drag {
         let did = id.clone();
         e = e.drag_out(move |s: &AppState| s.tray_clip_drag_item(&did));
@@ -1598,7 +1608,7 @@ fn footer_button(key: &str, label: &str, glyph: Option<Icon>, k: Ctx) -> El {
             .color(color(c::MUTED))
             .transition(Transition::none()),
     );
-    ui::hover(b, t::FOOTER_HOVER, k.motion)
+    k.fx.hover_fill_at(b, t::FOOTER_HOVER, "TRY-41")
 }
 
 fn chevron(open: bool, k: Ctx, site: &str) -> El {
@@ -1686,14 +1696,8 @@ fn footer(s: &AppState, k: Ctx) -> Option<El> {
                         .transition(Transition::none()),
                 )
                 .on_press(|s: &mut AppState, tx: &mut Tx| s.tray_save_to_board(tx));
-            bar = bar.child(ui::press(
-                save.transition(Transition::none()),
-                k.motion,
-                k.reduced,
-                "TRY-51",
-                1,
-                0.95,
-            ));
+            bar =
+                bar.child(k.fx.press_site(save.transition(Transition::none()), 0.95, "TRY-51", 1));
         }
         if s.tray_selected_count() > 0 && !s.board.lanes.is_empty() {
             let open = ui_.menu == Some(Menu::FooterMove);
@@ -1705,35 +1709,35 @@ fn footer(s: &AppState, k: Ctx) -> Option<El> {
                 .transition(Transition::none());
             bar = bar.child(mv);
         }
-        bar = bar.child(el().grow(1.0)).child(ui::press(
-            footer_button("tray-clear", "Clear", Some(Icon::Trash2), k)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.tray_clear(tx)),
-            k.motion,
-            k.reduced,
-            "TRY-51",
-            1,
-            0.95,
-        ));
+        bar = bar.child(el().grow(1.0)).child(
+            k.fx.press_site(
+                footer_button("tray-clear", "Clear", Some(Icon::Trash2), k)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| s.tray_clear(tx)),
+                0.95,
+                "TRY-51",
+                1,
+            ),
+        );
     } else {
         let on = s.board.settings.clipboard_history;
-        bar = bar.child(ui::press(
-            footer_button(
-                "history-toggle",
-                if on {
-                    "Pause History"
-                } else {
-                    "Resume History"
-                },
-                None,
-                k,
-            )
-            .on_press(move |s: &mut AppState| s.tray_set_history(!on)),
-            k.motion,
-            k.reduced,
-            "TRY-52",
-            1,
-            0.95,
-        ));
+        bar = bar.child(
+            k.fx.press_site(
+                footer_button(
+                    "history-toggle",
+                    if on {
+                        "Pause History"
+                    } else {
+                        "Resume History"
+                    },
+                    None,
+                    k,
+                )
+                .on_press(move |s: &mut AppState| s.tray_set_history(!on)),
+                0.95,
+                "TRY-52",
+                1,
+            ),
+        );
         if !s.board.clips.is_empty() {
             let open = ui_.menu == Some(Menu::ClearClips);
             bar = bar.child(el().grow(1.0)).child(
@@ -1759,7 +1763,7 @@ fn lane_targets(
         .iter()
         .map(|l| {
             let f = on(Some(l.clone()));
-            ui::menu_item(
+            menu::tone_item(
                 format!("move-to-{l}"),
                 Some(Icon::Layers),
                 l,
@@ -1773,7 +1777,7 @@ fn lane_targets(
         .collect();
     let f = on(None);
     items.push(
-        ui::menu_item(
+        menu::tone_item(
             "move-to-unsorted".into(),
             Some(Icon::Inbox),
             "Unsorted",
@@ -1792,7 +1796,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
     Some(match m {
         Menu::LaneOptions(name) => {
             let (rn, dn) = (name.clone(), name.clone());
-            let surface = ui::menu_surface(
+            let surface = menu::surface(
                 "lane-menu",
                 "lane-dots",
                 Side::Bottom,
@@ -1802,7 +1806,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                 t::MENU,
             )
             .child(
-                ui::menu_item(
+                menu::tone_item(
                     "menu-rename".into(),
                     Some(Icon::Pencil),
                     "Rename",
@@ -1816,7 +1820,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                 }),
             )
             .child(
-                ui::menu_item(
+                menu::tone_item(
                     "menu-delete".into(),
                     Some(Icon::Trash2),
                     "Delete",
@@ -1827,12 +1831,12 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                 )
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.tray_delete_lane(dn.clone(), tx)),
             );
-            ui::menu_enter(surface, 0.92, -4.0, k.motion.part("TRY-42", 1))
+            menu::enter_only(surface, 0.92, -4.0, k.motion.part("TRY-42", 1))
         }
         Menu::RowMove(id) => {
             let trigger = format!("move-{id}");
             let id = id.clone();
-            let surface = ui::menu_surface(
+            let surface = menu::surface(
                 "row-move-menu",
                 &trigger,
                 Side::Bottom,
@@ -1847,7 +1851,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                     s.tray_move_row(id.clone(), lane.clone(), tx)
                 })
             }));
-            ui::menu_enter(
+            menu::enter_only(
                 surface.scroll(ScrollSpec::default()),
                 0.96,
                 -3.0,
@@ -1855,7 +1859,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
             )
         }
         Menu::FooterMove => {
-            let surface = ui::menu_surface(
+            let surface = menu::surface(
                 "footer-move-menu",
                 "footer-move",
                 Side::Top,
@@ -1864,21 +1868,21 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                 t::POPOVER_MAX_H,
                 t::POPOVER,
             )
-            .child(ui::menu_header("Move to"))
+            .child(menu::header("Move to"))
             .children(lane_targets(s, k, |lane| {
                 Box::new(move |s: &mut AppState, tx: &mut Tx| {
                     let ids: Vec<String> = s.tray_ui.selected.iter().cloned().collect();
                     s.tray_move(ids, lane.clone(), tx)
                 })
             }));
-            ui::popover_motion(surface, k.motion.part("TRY-50", 1))
+            menu::popover_motion(surface, k.motion.part("TRY-50", 1))
         }
         Menu::ClearClips => {
             let item = |key: &str, label: &str, tone, secs: Option<i64>| {
-                ui::menu_item(key.into(), None, label, tone, false, false, k.motion)
+                menu::tone_item(key.into(), None, label, tone, false, false, k.motion)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| s.tray_clear_clips(secs, tx))
             };
-            let surface = ui::menu_surface(
+            let surface = menu::surface(
                 "clear-clips-menu",
                 "clear-clips",
                 Side::Top,
@@ -1887,7 +1891,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                 f32::INFINITY,
                 t::POPOVER,
             )
-            .child(ui::menu_header("Clear recent"))
+            .child(menu::header("Clear recent"))
             .child(item(
                 "clear-15m",
                 "Last 15 min",
@@ -1901,11 +1905,11 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                 Some(60 * 60),
             ))
             .child(item("clear-all", "All clips", ItemTone::Danger, None));
-            ui::popover_motion(surface, k.motion.part("TRY-53", 1))
+            menu::popover_motion(surface, k.motion.part("TRY-53", 1))
         }
         Menu::Environment => {
             let current = s.tray_board_env();
-            let mut surface = ui::menu_surface(
+            let mut surface = menu::surface(
                 "env-menu",
                 "env-picker",
                 Side::Bottom,
@@ -1927,7 +1931,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                 let active = current.as_deref() == Some(env.name.as_str());
                 let name = env.name.clone();
                 surface = surface.child(
-                    ui::menu_item(
+                    menu::tone_item(
                         format!("env-{}", env.name),
                         None,
                         &env.name,
@@ -1943,7 +1947,7 @@ fn menu(s: &AppState, k: Ctx) -> Option<El> {
                     .on_press(move |s: &mut AppState| s.tray_set_board_env(name.clone())),
                 );
             }
-            ui::menu_enter(
+            menu::enter_only(
                 surface.scroll(ScrollSpec::default()),
                 0.92,
                 -4.0,

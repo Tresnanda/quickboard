@@ -192,6 +192,18 @@ pub fn seed(core: &Core) -> Result<(), String> {
             core.create_environment(env)?;
         }
     }
+    // The reference screens' Work wears the code icon.
+    if let Some(work) = core
+        .list_environments()?
+        .into_iter()
+        .find(|e| e.name == "Work")
+    {
+        let patch = AppearancePatch {
+            icon: Some(Some("code".to_owned())),
+            ..AppearancePatch::default()
+        };
+        core.set_appearance(OwnerKind::Environment, &work.id, &patch)?;
+    }
     let files = tempfile::tempdir().map_err(|e| format!("demo files: {e}"))?;
     for item in ITEMS {
         let id = match item.body {
@@ -240,9 +252,11 @@ pub fn seed(core: &Core) -> Result<(), String> {
         let is_url = quickboard_core::clipboard::is_url(value);
         core.tray_add_text(label, value, is_url, None, false)?;
     }
-    // The demo opens on the board, as the references do; `--first-run` shows onboarding.
+    // The demo opens on the board, as the references do; `--first-run` shows onboarding. The
+    // references predate M1d's recovery key, so its nudge (`board::notices`) starts dismissed.
     core.update_flags(quickboard_core::FlagsPatch {
         onboarded: Some(true),
+        recovery_nudged: Some(true),
         ..Default::default()
     })?;
     if crate::tray::demo::wanted() {

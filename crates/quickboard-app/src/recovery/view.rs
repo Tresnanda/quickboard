@@ -10,17 +10,17 @@ use quickboard_theme::{radius, shadow, Icon};
 use rune::{col, el, row, text, text_input, Beat, Cx, Easing, El, Sequence, Transition, Tx};
 
 use super::{copy, Phase};
-use crate::onboarding::view::{backdrop, corner_button, glow, logo, Feel};
-use crate::settings::kit::handler;
+use crate::onboarding::view::{backdrop, corner_button, glow, logo, Fx};
 use crate::state::AppState;
 use crate::style::{color, font, icon, shadow as with_shadow};
+use crate::ui::handler;
 
 /// The code field's key.
 pub const FIELD_KEY: &str = "recovery-code";
 
 /// The whole window while core waits for the recovery key.
 pub fn recovery_screen(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let feel = Feel::of(s, cx);
+    let feel = Fx::new(s, cx);
     let ui = &s.recovery;
     let enter = feel.motion.part("ONB-01", 0);
     let column = col()
@@ -115,7 +115,7 @@ pub fn recovery_screen(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 /// The code field, shaking on a wrong code.
-fn field(s: &AppState, feel: Feel) -> El {
+fn field(s: &AppState, feel: Fx) -> El {
     let ui = &s.recovery;
     let focused = ui.code.focused;
     let input = text_input(&ui.code, font(tx_::CODE).mono())
@@ -188,7 +188,7 @@ fn field(s: &AppState, feel: Feel) -> El {
 }
 
 /// The line under the field: the error, "Unlocked…", the instant typo hint, or the format hint.
-fn message(s: &AppState, feel: Feel) -> El {
+fn message(s: &AppState, feel: Fx) -> El {
     let ui = &s.recovery;
     let swap = feel.motion.part("SET-06", 0);
     let (key, words, ink) = if let Some(e) = &ui.error {
@@ -225,7 +225,7 @@ fn message(s: &AppState, feel: Feel) -> El {
 }
 
 /// Unlock: enabled once the code is complete and passes the typo check.
-fn unlock(s: &AppState, feel: Feel) -> El {
+fn unlock(s: &AppState, feel: Fx) -> El {
     let ui = &s.recovery;
     let ready = ui.complete() && ui.typo().is_none() && ui.phase == Phase::Idle;
     let white = c::ELEV;

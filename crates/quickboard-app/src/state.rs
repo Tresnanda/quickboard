@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use quickboard_core::platform::PasteTarget;
 use quickboard_core::{
-    Appearance, Category, Change, Clip, Core, Environment, Flags, Item, OpenError, OwnerKind,
-    Profile, RecoveryStatus, Settings, TrayEntry,
+    Appearance, AppearanceEntry, Category, Change, Clip, Core, Environment, Flags, Item, OpenError,
+    OwnerKind, Profile, RecoveryStatus, Settings, TrayEntry,
 };
 use rune::{AppHandle, Tx, WindowHandle};
 
@@ -36,7 +36,9 @@ pub struct Board {
     pub settings: Settings,
     pub clips: Vec<Clip>,
     pub tray: Vec<TrayEntry>,
-    /// Onboarding and nudge flags, the profile card and the recovery key's status (M6).
+    /// Environment and Category appearance rows (tint, icon, cover style, custom cover).
+    pub owner_looks: Vec<AppearanceEntry>,
+    /// Onboarding and nudge flags, the profile card and the recovery key's status.
     pub flags: Flags,
     pub profile: Profile,
     pub recovery: RecoveryStatus,
@@ -53,32 +55,38 @@ pub struct BoardPatch {
     pub settings: Option<Settings>,
     pub clips: Option<Vec<Clip>>,
     pub tray: Option<Vec<TrayEntry>>,
+    pub owner_looks: Option<Vec<AppearanceEntry>>,
     pub flags: Option<Flags>,
     pub profile: Option<Profile>,
     pub recovery: Option<RecoveryStatus>,
     pub lanes: Option<Vec<String>>,
 }
 
-fn item_looks(core: &Core) -> Result<ItemLooks, String> {
-    Ok(core
+/// Item appearance by id, and every other owner's appearance row.
+fn looks(core: &Core) -> Result<(ItemLooks, Vec<AppearanceEntry>), String> {
+    let (items, owners): (Vec<_>, Vec<_>) = core
         .list_appearance()?
         .into_iter()
-        .filter(|e| e.kind == OwnerKind::Item)
-        .map(|e| (e.id, e.appearance))
-        .collect())
+        .partition(|e| e.kind == OwnerKind::Item);
+    Ok((
+        items.into_iter().map(|e| (e.id, e.appearance)).collect(),
+        owners,
+    ))
 }
 
 impl Board {
     /// Everything, from core. Blocks on core's lock: call it off the UI thread.
     pub fn load(core: &Core) -> Result<Board, String> {
+        let (appearance, owner_looks) = looks(core)?;
         Ok(Board {
             items: core.list_items()?,
             environments: core.list_environments()?,
             categories: core.list_categories()?,
-            appearance: item_looks(core)?,
+            appearance,
             settings: core.settings()?,
             clips: core.list_clips()?,
             tray: core.tray_entries()?,
+            owner_looks,
             flags: core.flags()?,
             profile: core.profile()?,
             recovery: core.recovery_status()?,
@@ -98,8 +106,11 @@ impl Board {
         if taxonomy {
             patch.taxonomy = Some((core.list_environments()?, core.list_categories()?));
         }
-        if any(|c| matches!(c, Change::Appearance)) {
-            patch.appearance = Some(item_looks(core)?);
+        // A taxonomy change can drop a Category's or Environment's appearance with it.
+        if taxonomy || any(|c| matches!(c, Change::Appearance)) {
+            let (items, owners) = looks(core)?;
+            patch.appearance = Some(items);
+            patch.owner_looks = Some(owners);
         }
         if any(|c| matches!(c, Change::Settings)) {
             // Settings, profile, flags and the recovery key all report `Change::Settings`.
@@ -137,6 +148,9 @@ impl Board {
         }
         if let Some(tray) = patch.tray {
             self.tray = tray;
+        }
+        if let Some(owner_looks) = patch.owner_looks {
+            self.owner_looks = owner_looks;
         }
         if let Some(flags) = patch.flags {
             self.flags = flags;
@@ -237,6 +251,10 @@ pub struct AppState {
     pub recovery: crate::recovery::RecoveryUi,
     /// The Tray panel's own state (M4).
     pub tray_ui: crate::tray::TrayUi,
+    /// The main window's own state (M5): scope, open surfaces, covers, notices.
+    pub ui: crate::board::BoardUi,
+    /// Toasts in the main window.
+    pub toasts: crate::ui::toast::Toasts,
 }
 
 impl AppState {
@@ -267,6 +285,8 @@ impl AppState {
             onboarding: crate::onboarding::Onboarding::default(),
             recovery: crate::recovery::RecoveryUi::default(),
             tray_ui: crate::tray::TrayUi::default(),
+            ui: crate::board::BoardUi::default(),
+            toasts: crate::ui::toast::Toasts::default(),
         }
     }
 

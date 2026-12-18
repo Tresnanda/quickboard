@@ -1,6 +1,7 @@
 //! The main window's layers (M6): the recovery screen instead of everything when core needs the
-//! recovery key; otherwise the board ([`crate::views::board_view`], M5's) with onboarding over
-//! it while it runs, and Settings' dialogs and toasts on top.
+//! recovery key; otherwise the board ([`crate::board::view::board_view`], M5's shell, with
+//! Settings in its main card) with onboarding over it while it runs, and Settings' dialogs on
+//! top. `app` lays the Tray's commit sheet over all of it ([`crate::tray::main_overlays`]).
 
 use rune::{col, Cx, El};
 
@@ -11,7 +12,7 @@ pub fn main_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if matches!(s.boot, Boot::Recovery(_)) {
         return crate::recovery::view::recovery_screen(s, cx);
     }
-    let board = crate::views::board_view(s, cx);
+    let board = crate::board::view::board_view(s, cx);
     let mut root = col().key("main").w_full().h_full().child(board);
     if let Some(onboarding) = crate::onboarding::view::overlay(s, cx) {
         root = root.child(onboarding);

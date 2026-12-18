@@ -57,6 +57,12 @@ Fixed while measuring (commit 0435e21):
 - the keycaps now use the mono family;
 - scope chip keys now name their environment, so scripts can address them.
 
+### Re-check after integrating M4–M6 (2026-12-19)
+
+Re-rendered after the screens were integrated and their primitives folded into `src/ui/`
+(the M5 merge). All ten Summon stills are byte-identical to the ones above, so every
+measurement holds. Summon's code didn't change.
+
 ## Motion
 
 Both motion sets were measured (`QUICKBOARD_MOTION=exact|canonical`). `m3/tools/measure.sh`

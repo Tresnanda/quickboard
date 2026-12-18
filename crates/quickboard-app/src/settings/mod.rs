@@ -4,10 +4,8 @@
 //! `export_backup`, `create_recovery_key`, …); every call that can block runs on a Rune task and
 //! lands through `AppHandle::update`.
 //!
-//! [`view::settings_page`] is the page M5's shell mounts in its main card;
-//! [`view::settings_window`] wraps it in a placeholder shell until then.
+//! [`view::settings_page`] is the page M5's shell mounts in its main card, beside the sidebar.
 
-pub mod kit;
 pub mod updates;
 pub mod view;
 
@@ -20,7 +18,7 @@ use quickboard_theme::Icon;
 use rune::{FileDialogOptions, Tx};
 
 use crate::state::{AppState, Page};
-use kit::{Confirm, Toast, Tone};
+use crate::ui::toast::Tone;
 use updates::{StubUpdater, UpdateCheck, UpdateState, Updater};
 
 /// Messages, word for word from v0.2.5.
@@ -116,6 +114,9 @@ pub enum ConfirmAction {
     ReplaceKey,
 }
 
+/// A confirm dialog in Settings ([`crate::ui::confirm`]).
+pub type Confirm = crate::ui::confirm::Confirm<ConfirmAction>;
+
 /// The recovery key row's flow: making a key, showing it once, confirming it was saved.
 #[derive(Clone, Debug, Default)]
 pub struct KeyFlow {
@@ -132,8 +133,6 @@ pub struct KeyFlow {
 /// Settings' own state.
 pub struct SettingsUi {
     pub confirm: Option<Confirm>,
-    pub toasts: Vec<Toast>,
-    toast_ids: u64,
     pub export: Backup,
     pub import: Backup,
     /// Clear all data is running.
@@ -145,8 +144,6 @@ pub struct SettingsUi {
     pub updater: Arc<dyn Updater>,
     /// The recovery key row is tinted until then (arriving from the upgrade nudge).
     pub highlight_until: Option<f64>,
-    /// The profile card was pressed: M5's profile editor opens from here.
-    pub profile_editor_requested: bool,
     /// The avatar's generated cover, cached per (tint, style).
     pub avatar: Option<(String, rune::Pixels)>,
 }
@@ -155,8 +152,6 @@ impl Default for SettingsUi {
     fn default() -> Self {
         SettingsUi {
             confirm: None,
-            toasts: Vec::new(),
-            toast_ids: 0,
             export: Backup::default(),
             import: Backup::default(),
             clearing: false,
@@ -165,24 +160,8 @@ impl Default for SettingsUi {
             update: UpdateState::Idle,
             updater: Arc::new(StubUpdater),
             highlight_until: None,
-            profile_editor_requested: false,
             avatar: None,
         }
-    }
-}
-
-impl SettingsUi {
-    fn push_toast(&mut self, text: impl Into<String>, icon: Option<Icon>, tone: Tone) {
-        self.toast_ids += 1;
-        self.toasts.push(Toast {
-            id: self.toast_ids,
-            text: text.into(),
-            icon,
-            tone,
-            until: None,
-        });
-        let excess = self.toasts.len().saturating_sub(timers::TOAST_MAX);
-        self.toasts.drain(..excess);
     }
 }
 
@@ -201,11 +180,6 @@ impl AppState {
         self.settings_ui.highlight_until = Some(tx.clock() + timers_highlight());
         tx.scroll_into_view(view::RECOVERY_ROW);
         tx.wake_after(std::time::Duration::from_secs_f64(timers_highlight()));
-    }
-
-    fn toast(&mut self, text: impl Into<String>, icon: Option<Icon>, tone: Tone, tx: &mut Tx) {
-        self.settings_ui.push_toast(text, icon, tone);
-        tx.request_poll();
     }
 
     // --- Preferences -----------------------------------------------------------------------
@@ -597,19 +571,11 @@ impl AppState {
 
     // --- Timers --------------------------------------------------------------------------------
 
-    /// Settings' timers: toasts, backup Done → Idle, the row tint. True when something changed.
+    /// Settings' timers: backup Done → Idle, the row tint (its toasts are the app's
+    /// [`crate::ui::toast::Toasts`]). True when something changed.
     pub fn settings_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let ui = &mut self.settings_ui;
         let mut changed = false;
-        for t in &mut ui.toasts {
-            if t.until.is_none() {
-                t.until = Some(now + timers::TOAST_DISMISS);
-                tx.wake_at(now + timers::TOAST_DISMISS);
-            }
-        }
-        let before = ui.toasts.len();
-        ui.toasts.retain(|t| t.until.is_none_or(|u| now < u));
-        changed |= ui.toasts.len() != before;
         for b in [&mut ui.export, &mut ui.import] {
             if let Some(until) = b.done_until {
                 if now >= until {

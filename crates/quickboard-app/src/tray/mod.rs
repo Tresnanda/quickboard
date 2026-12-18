@@ -7,7 +7,7 @@
 //! through `AppHandle::update`; the panel never waits on it.
 //!
 //! - [`TrayUi`] is the panel's own state; core data lives in [`crate::state::Board`].
-//! - [`view`] builds the panel; [`ui`] holds the small menu and notice pieces it needs.
+//! - [`view`] builds the panel, with `crate::ui`'s menus, notice and click-away.
 //! - [`watch`] is the background clipboard watcher (stories 53–56).
 //! - [`drag`] turns rows into OS drag items; drops are handled here.
 
@@ -16,7 +16,6 @@ pub mod demo;
 pub mod drag;
 pub mod nudge;
 pub mod thumbs;
-pub mod ui;
 pub mod view;
 pub mod watch;
 
@@ -25,40 +24,19 @@ use std::path::PathBuf;
 
 use quickboard_core::platform::PasteTarget;
 use quickboard_core::{Clip, ClipKind, EntryKind, Item, Kind, SettingsPatch, TrayEntry};
-use rune::{row, Cx, El, Key, KeyEvent, TextEdit, Tx};
+use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx};
 
 use crate::paste::{paste_when_frontmost, PasteOutcome};
-use crate::state::{AppState, Boot, Page};
+use crate::state::AppState;
 
-/// How far the board's content pane sits in from the window (measured on `brd-12`).
-const BOARD_PANE_INSET: f32 = 10.0;
-
-/// The main window's view with what the Tray hands it on top: the nudge (pinned top-right
-/// until the board places it, M5) and the commit sheet. `app` wraps the board's view in this.
+/// The main window with the Tray's commit sheet over it (`app` wraps the main view in this).
+/// The nudge is the board's to place ([`nudge::nudge`], in its notices).
 pub fn main_overlays(root: El, s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let motion = s.motion();
-    if motion.reduce {
-        cx.reduced_motion(true);
+    let fx = crate::ui::Fx::new(s, cx);
+    match commit::sheet(s, fx) {
+        Some([scrim, card]) => root.child(scrim).child(card),
+        None => root,
     }
-    let mut root = root;
-    if s.boot == Boot::Ready && s.page == Page::Board {
-        let (w, _) = cx.window_size();
-        if let Some(n) = nudge::nudge(s, motion, w) {
-            // TrayNudge sits 12 pt inside the board's content pane, which is 10 pt in from the
-            // window; until M5 hands over its pane, pin to where that lands in the window.
-            let inset = quickboard_theme::tray::nudge::INSET + BOARD_PANE_INSET;
-            root = root.child(
-                row()
-                    .key("tray-nudge-slot")
-                    .pin(None, Some(inset), Some(inset), None)
-                    .child(n),
-            );
-        }
-    }
-    if let Some([scrim, card]) = commit::sheet(s, motion) {
-        root = root.child(scrim).child(card);
-    }
-    root
 }
 
 /// Copy shown in the panel, word for word.
@@ -645,11 +623,11 @@ impl AppState {
             }
             _ => {}
         }
-        let notice_exit = f64::from(ui::notice_exit_seconds(self.motion()));
+        let notice_exit = f64::from(crate::ui::notice::notice_exit_seconds(self.motion()));
         if let Some(n) = &mut self.tray_ui.notice {
             match n.until {
                 None => {
-                    // Gone once its own timed exit has played (see `ui::notice`).
+                    // Gone once its own timed exit has played (see `crate::ui::notice`).
                     let life = quickboard_theme::tray::NOTICE_SECONDS + notice_exit;
                     n.until = Some(now + life);
                     tx.wake_at(now + life);

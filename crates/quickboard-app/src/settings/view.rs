@@ -1,7 +1,7 @@
 //! The Settings page (SET-01 to SET-14) and its overlays: the recovery key dialog, the confirm
 //! dialog and toasts.
 //!
-//! Keys tests and agents use: `settings-scroll`, `profile-card`, `stat-items`, `stat-files`,
+//! Keys tests and agents use: `settings-scroll`, `settings-profile` (the profile card; the sidebar's is `profile-card`), `stat-items`, `stat-files`,
 //! `stat-confidential`, switches `confirm-delete`, `launch-at-login`, `reduce-motion`,
 //! `tactile-sounds`, `clipboard-history`, `lock-on-blur`; segmented `density-<v>` and
 //! `auto-hide-<seconds>`; `launch-env` (+ `launch-env-option-<name>`, `""` for All);
@@ -16,60 +16,25 @@ use quickboard_core::{Density, Kind};
 use quickboard_theme::color::{self as c, literal, overlay};
 use quickboard_theme::settings::{self as t, key_dialog as kd, text as tx_};
 use quickboard_theme::tint::TintName;
-use quickboard_theme::{radius, shadow, space, Icon};
+use quickboard_theme::{radius, shadow, Icon};
 use rune::{col, el, row, text, Anim, Beat, Cx, Easing, El, ScrollSpec, Sequence, Transition, Tx};
 
-use super::kit::{self, handler, Feel, Look, Site};
 use super::updates::UpdateState;
 use super::{Phase, Setting};
 use crate::motion::Motion;
 use crate::state::AppState;
 use crate::style::{color, font, icon, shadow as with_shadow};
+use crate::ui::button::{self, Look};
+use crate::ui::confirm::{self, Focus};
+use crate::ui::switch::{self, Site};
+use crate::ui::{handler, picker, select, Fx};
 
 /// The recovery key row's key (the upgrade nudge scrolls to it).
 pub const RECOVERY_ROW: &str = "row-recovery-key";
 
-/// Settings in a stand-in shell (canvas, an empty sidebar card, the main card) at the board's
-/// geometry, until M5's shell mounts [`settings_page`] itself.
-pub fn settings_window(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let sidebar = with_shadow(
-        el().key("sidebar-placeholder")
-            .w(space::SIDEBAR_WIDTH)
-            .h_full()
-            .radius(radius::SHELL)
-            .fill(color(c::SIDEBAR))
-            .border(1.0, color(c::BORDER))
-            .border_layout(),
-        shadow::SHELL,
-    );
-    let main = with_shadow(
-        col()
-            .key("main-card")
-            .grow(1.0)
-            .h_full()
-            .min_w(0.0)
-            .radius(radius::SHELL)
-            .fill(color(c::BOARD))
-            .border(1.0, color(c::BORDER))
-            .border_layout()
-            .clip_rounded(radius::SHELL)
-            .child(settings_page(s, cx)),
-        shadow::SHELL,
-    );
-    row()
-        .key("board")
-        .w_full()
-        .h_full()
-        .padding(space::SHELL_PADDING)
-        .gap(space::SHELL_GAP)
-        .fill(color(c::CANVAS))
-        .child(sidebar)
-        .child(main)
-}
-
 /// The Settings page, scrolling, for the main card.
 pub fn settings_page(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let Feel { motion, reduced } = Feel::of(s, cx);
+    let Fx { motion, reduced } = Fx::new(s, cx);
     let v = View { s, motion, reduced };
     let content = col()
         .key("settings")
@@ -111,20 +76,23 @@ pub fn settings_page(s: &AppState, cx: &mut Cx<AppState>) -> El {
         )
 }
 
-/// What Settings puts over the whole window: the recovery key dialog, the confirm dialog and
-/// toasts.
+/// What Settings puts over the whole window: the recovery key dialog and the confirm dialog.
+/// Its toasts go to the app's one stack (`AppState::toasts`).
 pub fn settings_overlays(s: &AppState, cx: &mut Cx<AppState>) -> Vec<El> {
-    let feel = Feel::of(s, cx);
-    let motion = feel.motion;
+    let feel = Fx::new(s, cx);
     let mut out = Vec::new();
     if let Some(code) = &s.settings_ui.key.code {
         out.push(key_dialog(s, code, feel));
     }
     if let Some(req) = &s.settings_ui.confirm {
-        out.push(kit::confirm_dialog(req, feel));
-    }
-    if !s.settings_ui.toasts.is_empty() {
-        out.push(kit::toasts(&s.settings_ui.toasts, motion));
+        out.extend(confirm::dialog(
+            req,
+            Focus::Cancel,
+            feel,
+            cx.window_size(),
+            |s: &mut AppState, tx: &mut Tx| s.settings_answer(false, tx),
+            |s: &mut AppState, tx: &mut Tx| s.settings_answer(true, tx),
+        ));
     }
     out
 }
@@ -207,19 +175,18 @@ fn spinner(size: f32, stroke: f32, ink: quickboard_theme::Rgba) -> El {
 }
 
 impl View<'_> {
-    fn feel(&self) -> Feel {
-        Feel {
+    fn feel(&self) -> Fx {
+        Fx {
             motion: self.motion,
             reduced: self.reduced,
         }
     }
 
     fn toggle(&self, key: &str, label: &str, on: bool, set: fn(bool) -> Setting) -> El {
-        kit::switch(
+        switch::control(
             key,
             label,
             on,
-            t::switch::ON,
             Site::Settings,
             self.feel(),
             handler(move |s, _| s.set_setting(set(!on))),
@@ -241,7 +208,7 @@ impl View<'_> {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Local on this Mac".into());
         let card = row()
-            .key("profile-card")
+            .key("settings-profile")
             .role("button")
             .label(format!("Profile: {name}. Edit"))
             .mt(t::PROFILE_TOP)
@@ -277,14 +244,9 @@ impl View<'_> {
                     ),
             )
             .child(text("Edit").font(font(tx_::BUTTON)).color(color(c::MUTED)))
-            .on_press(|s: &mut AppState| s.settings_ui.profile_editor_requested = true);
-        kit::pressable(
-            with_shadow(card, shadow::SM),
-            "SET-01",
-            1,
-            0.96,
-            self.feel(),
-        )
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.open_profile(tx));
+        self.feel()
+            .press_site(with_shadow(card, shadow::SM), 0.96, "SET-01", 1)
     }
 
     fn stats(&self) -> El {
@@ -337,7 +299,7 @@ impl View<'_> {
                 .map(|e| (e.name.clone(), e.name.clone())),
         );
         let value = st.default_environment.clone().unwrap_or_default();
-        let select = kit::select(
+        let select = select::select(
             "launch-env",
             "Launch environment",
             &options,
@@ -353,11 +315,10 @@ impl View<'_> {
             }),
         );
         let login = self.s.launch_at_login.unwrap_or(false);
-        let login_switch = kit::switch(
+        let login_switch = switch::control(
             "launch-at-login",
             "Launch at login",
             login,
-            t::switch::ON,
             Site::Settings,
             self.feel(),
             handler(move |s, _| s.settings_set_login_item(!login)),
@@ -402,7 +363,7 @@ impl View<'_> {
             Density::Comfortable => "comfortable",
             Density::Compact => "compact",
         };
-        let seg = kit::segmented(
+        let seg = picker::segmented_control(
             "density",
             "Density",
             &[("comfortable", "Comfortable"), ("compact", "Compact")],
@@ -470,7 +431,7 @@ impl View<'_> {
     fn security(&self) -> El {
         let st = &self.s.board.settings;
         let secs = st.auto_hide_seconds.to_string();
-        let seg = kit::segmented(
+        let seg = picker::segmented_control(
             "auto-hide",
             "Auto-hide secrets",
             &[("15", "15s"), ("30", "30s"), ("60", "1m"), ("300", "5m")],
@@ -538,7 +499,7 @@ impl View<'_> {
         let k = &self.s.settings_ui.key;
         let hint = recovery_hint(status);
         let look = if status.saved { Look::Plain } else { Look::Ink };
-        let ink = kit::ink(look);
+        let ink = button::ink(look);
         let (is, istroke) = t::icon::SMALL;
         let lead = if k.working {
             spinner(is, istroke, ink)
@@ -552,11 +513,11 @@ impl View<'_> {
         } else {
             "Create…"
         };
-        let button = kit::button(
+        let button = button::row_button(
             "recovery-key",
             look,
             Some(lead),
-            kit::button_text(label, look),
+            button::row_text(label, look),
             k.working,
             self.feel(),
             handler(|s, _| s.settings_recovery_key()),
@@ -578,11 +539,11 @@ impl View<'_> {
         let import = self.backup_button("import", &self.s.settings_ui.import, busy);
         let (is, istroke) = t::icon::BUTTON;
         let none = self.s.board.items.is_empty();
-        let clear = kit::button(
+        let clear = button::row_button(
             "clear",
             Look::Danger,
             Some(icon(Icon::Trash2, is, istroke, literal::DANGER)),
-            kit::button_text("Clear…", Look::Danger),
+            button::row_text("Clear…", Look::Danger),
             busy || none,
             self.feel(),
             handler(|s, _| s.settings_clear()),
@@ -630,14 +591,14 @@ impl View<'_> {
         } else {
             Look::Plain
         };
-        let ink = kit::ink(look);
+        let ink = button::ink(look);
         let content = match b.phase {
             Phase::Working => row()
                 .key("working")
                 .gap(t::BUTTON_GAP)
                 .items_center()
                 .child(spinner(t::icon::SMALL.0, t::icon::SMALL.1, ink))
-                .child(kit::button_text("Working…", look)),
+                .child(button::row_text("Working…", look)),
             Phase::Done => {
                 let pop = self.motion.part("SET-07", 0);
                 let (cs, cstroke) = t::icon::CHECK;
@@ -656,11 +617,11 @@ impl View<'_> {
                             .transition_motion(pop.enter, pop.exit)
                             .enter_delay(out.exit_duration()),
                     )
-                    .child(kit::button_text(
+                    .child(button::row_text(
                         if import { "Imported" } else { "Exported" },
                         look,
                     ))
-                    .child(kit::button_text(b.count.to_string(), look))
+                    .child(button::row_text(b.count.to_string(), look))
             }
             Phase::Idle => row()
                 .key("idle")
@@ -672,7 +633,7 @@ impl View<'_> {
                     istroke,
                     ink,
                 ))
-                .child(kit::button_text(
+                .child(button::row_text(
                     if import { "Import…" } else { "Export…" },
                     look,
                 )),
@@ -698,7 +659,7 @@ impl View<'_> {
         } else {
             handler(|s, tx| s.settings_export(tx))
         };
-        kit::button(
+        button::row_button(
             key,
             look,
             None,
@@ -724,11 +685,11 @@ impl View<'_> {
         } else {
             icon(Icon::RefreshCw, is, istroke, c::INK)
         };
-        let check = kit::button(
+        let check = button::row_button(
             "check-updates",
             Look::Plain,
             Some(lead),
-            kit::button_text(
+            button::row_text(
                 if checking {
                     "Checking…"
                 } else {
@@ -766,11 +727,11 @@ impl View<'_> {
                 "update-available",
                 &format!("Version {version} available"),
                 Some("Installs and restarts the app."),
-                kit::button(
+                button::row_button(
                     "install-update",
                     Look::Ink,
                     Some(icon(Icon::ArrowUpCircle, 14.0, 2.0, c::ELEV)),
-                    kit::button_text("Install & restart", Look::Ink),
+                    button::row_text("Install & restart", Look::Ink),
                     true,
                     self.feel(),
                     handler(|_, _| {}),
@@ -782,11 +743,11 @@ impl View<'_> {
     }
 
     fn about(&self) -> El {
-        let replay = kit::button(
+        let replay = button::row_button(
             "replay-onboarding",
             Look::Plain,
             None,
-            kit::button_text("Replay", Look::Plain),
+            button::row_text("Replay", Look::Plain),
             false,
             self.feel(),
             handler(|s, tx| s.onboarding_replay(tx)),
@@ -932,7 +893,7 @@ fn avatar(p: &quickboard_core::Profile) -> El {
 
 // --- The recovery key dialog (M1d's RecoveryKeyDialog) -------------------------------------
 
-fn key_dialog(s: &AppState, code: &str, feel: Feel) -> El {
+fn key_dialog(s: &AppState, code: &str, feel: Fx) -> El {
     let motion = feel.motion;
     let k = &s.settings_ui.key;
     let scrim_part = motion.part("SHT-42", 0);
@@ -1116,8 +1077,8 @@ fn key_dialog(s: &AppState, code: &str, feel: Feel) -> El {
                 .mt(t::confirm::BUTTONS_TOP)
                 .gap(t::confirm::BUTTONS_GAP)
                 .justify_end()
-                .child(kit::pressable(later, "SHT-43", 0, 0.96, feel))
-                .child(kit::pressable(done, "SHT-43", 0, 0.96, feel)),
+                .child(feel.press_site(later, 0.96, "SHT-43", 0))
+                .child(feel.press_site(done, 0.96, "SHT-43", 0)),
         );
     let card = with_shadow(card, shadow::MODAL)
         .transition(

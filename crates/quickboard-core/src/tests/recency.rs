@@ -99,3 +99,40 @@ fn a_denied_or_failed_egress_records_nothing() {
     );
     assert_eq!(stamp(&core, &secret), before);
 }
+
+#[test]
+fn writing_a_file_to_a_drop_target_records_a_use() {
+    let env = Env::new();
+    let (_a, b) = two_items(&env);
+    let core = env.open();
+    let dest_dir = tempfile::tempdir().unwrap();
+    let dest = dest_dir.path().join("b.png");
+    core.write_file_to(&b, &FakeAuth::allow(), &dest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), super::png(3, 8, 8));
+    assert_eq!(stamp(&core, &b).1, 1);
+    assert_eq!(recent(&core)[0], "B");
+    // Only the file landed: no temp file next to it.
+    assert_eq!(std::fs::read_dir(dest_dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_denied_drop_writes_nothing_and_records_nothing() {
+    let env = Env::new();
+    let core = env.open();
+    let src = env.source_file("s.png", &super::png(5, 8, 8));
+    let secret = core
+        .add_file_item("Scan", "Docs", "Personal", true, &src)
+        .unwrap();
+    let before = stamp(&core, &secret);
+    let dest_dir = tempfile::tempdir().unwrap();
+    let dest = dest_dir.path().join("s.png");
+    assert!(core
+        .write_file_to(&secret, &FakeAuth::deny("cancelled"), &dest)
+        .is_err());
+    assert!(!dest.exists());
+    assert_eq!(std::fs::read_dir(dest_dir.path()).unwrap().count(), 0);
+    assert_eq!(stamp(&core, &secret), before);
+    core.write_file_to(&secret, &FakeAuth::allow(), &dest)
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), super::png(5, 8, 8));
+}

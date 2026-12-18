@@ -1,7 +1,7 @@
 //! The Tray nudge in the main window (TRY-71 to TRY-74, `TrayNudge.tsx`): "N things waiting in
 //! your tray", with Review (show the Tray), Add to board (the commit sheet on everything
-//! staged) and a dismiss that lasts until more arrive. The board (M5) places it with [`nudge`];
-//! until then [`super::main_overlays`] pins it to the window's top right.
+//! staged) and a dismiss that lasts until more arrive. The board places it with [`nudge`] in
+//! its top notices, under the Accessibility and update banners (`board::notices`).
 //!
 //! Keys: `tray-nudge`, `nudge-count`, `nudge-review`, `nudge-add`, `nudge-dismiss`.
 
