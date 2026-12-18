@@ -1,5 +1,6 @@
 //! Appearance: what the user dresses onto an Item, Category or Environment
-//! (tint, icon, an Item's content type, a cover image).
+//! (tint, icon, an Item's content type, a cover image, the generated cover's
+//! style and colour source).
 //!
 //! One row per owner in `appearance`; `data` is the JSON of [`Appearance`]
 //! sealed to `appearance:<kind>:<id>`. A cover image is an encrypted blob
@@ -10,6 +11,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::covers::CoverStyle;
 use crate::crypto::{field, Binding};
 use crate::fsutil::now_ms;
 use crate::seal::{owner, Sealer};
@@ -53,6 +55,26 @@ pub struct Appearance {
     /// An Item's explicit content type (note, link, code, image, file).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    /// The generated cover's style (Categories, Environments). `None` is
+    /// Silk; migration 4→5 sets it on every existing Category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_style: Option<CoverStyle>,
+    /// Where a Dither cover takes its hue from. `None` is the tint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_hue: Option<CoverHue>,
+}
+
+/// Where a Dither cover takes its hue from.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum CoverHue {
+    /// The owner's tint (the default).
+    #[default]
+    Tint,
+    /// The dominant hue of the owner's cover image. The image then only
+    /// colours the Dither cover instead of being shown; without an image the
+    /// tint is used.
+    Photo,
 }
 
 /// The sealed row payload: [`Appearance`] plus the cover's mime.
@@ -90,6 +112,10 @@ pub struct AppearancePatch {
     pub icon: Option<Option<String>>,
     #[serde(default, deserialize_with = "crate::serde_util::double_option")]
     pub content_type: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::serde_util::double_option")]
+    pub cover_style: Option<Option<CoverStyle>>,
+    #[serde(default, deserialize_with = "crate::serde_util::double_option")]
+    pub cover_hue: Option<Option<CoverHue>>,
 }
 
 impl AppearancePatch {
@@ -103,6 +129,12 @@ impl AppearancePatch {
         if let Some(v) = &self.content_type {
             a.content_type = v.clone();
         }
+        if let Some(v) = self.cover_style {
+            a.cover_style = v;
+        }
+        if let Some(v) = self.cover_hue {
+            a.cover_hue = v;
+        }
     }
 
     /// A patch that sets every field `a` has.
@@ -111,6 +143,8 @@ impl AppearancePatch {
             tint: a.tint.clone().map(Some),
             icon: a.icon.clone().map(Some),
             content_type: a.content_type.clone().map(Some),
+            cover_style: a.cover_style.map(Some),
+            cover_hue: a.cover_hue.map(Some),
         }
     }
 }
@@ -263,12 +297,13 @@ pub(crate) fn write_cover_blob(
     Ok((name, mime.to_string()))
 }
 
-/// Delete one owner's row; returns its cover blob, to delete after commit.
+/// Delete one owner's row and its cached covers; returns the blobs (cover
+/// image, cached covers), to delete after commit.
 pub(crate) fn drop_appearance(
     conn: &Connection,
     kind: OwnerKind,
     id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Vec<String>, String> {
     let blob: Option<Option<String>> = conn
         .query_row(
             "SELECT cover_blob FROM appearance WHERE owner_kind=?1 AND owner_id=?2",
@@ -282,29 +317,32 @@ pub(crate) fn drop_appearance(
         params![kind.as_str(), id],
     )
     .map_err(sql)?;
-    Ok(blob.flatten())
+    let mut gone: Vec<String> = blob.flatten().into_iter().collect();
+    gone.extend(crate::cover_cache::drop_owner(conn, kind.as_str(), id)?);
+    Ok(gone)
 }
 
 /// Lay `from`'s appearance over `to`'s (fields `from` sets win, as does its
-/// cover) and delete `from`'s row. Returns a replaced cover blob.
+/// cover) and delete `from`'s row and cached covers. Returns the blobs to
+/// delete after commit.
 pub(crate) fn merge(
     s: &Sealer,
     conn: &Connection,
     kind: OwnerKind,
     from: &str,
     to: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Vec<String>, String> {
+    let mut gone = crate::cover_cache::drop_owner(conn, kind.as_str(), from)?;
     let Some(src) = read(s, conn, kind, from)? else {
-        return Ok(None);
+        return Ok(gone);
     };
     let mut dst = read(s, conn, kind, to)?.unwrap_or(Stored {
         data: Data::default(),
         cover_blob: None,
     });
     AppearancePatch::from_set(&src.data.appearance).apply(&mut dst.data.appearance);
-    let mut gone = None;
     if src.cover_blob.is_some() {
-        gone = dst.cover_blob.take();
+        gone.extend(dst.cover_blob.take());
         dst.cover_blob = src.cover_blob;
         dst.data.cover_mime = src.data.cover_mime;
     }
@@ -315,6 +353,59 @@ pub(crate) fn merge(
     )
     .map_err(sql)?;
     Ok(gone)
+}
+
+/// Migration 4→5: give every Category an explicit [`CoverStyle::Silk`]
+/// (keeping its tint, icon and cover), inside the caller's transaction.
+/// A Category without a row gets one. A row that doesn't open is left as it
+/// was: it was unreadable before, and its Category still draws as Silk, the
+/// default. Returns how many rows were written.
+pub(crate) fn default_categories_to_silk(s: &Sealer, conn: &Connection) -> Result<u32, String> {
+    let rows: Vec<(String, Option<Vec<u8>>, Option<String>)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT c.id, a.data, a.cover_blob FROM categories c \
+                 LEFT JOIN appearance a ON a.owner_kind='category' AND a.owner_id=c.id \
+                 ORDER BY c.rowid",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)?
+    };
+    let mut n = 0;
+    for (id, ct, cover_blob) in rows {
+        let data = match ct {
+            None => Data::default(),
+            Some(ct) => {
+                match s.open_json::<Data>(&row_owner(OwnerKind::Category, &id), field::DATA, &ct) {
+                    Ok(d) => d,
+                    Err(_) => continue,
+                }
+            }
+        };
+        let mut st = Stored { data, cover_blob };
+        if st.data.appearance.cover_style.is_none() {
+            st.data.appearance.cover_style = Some(CoverStyle::Silk);
+            write(s, conn, OwnerKind::Category, &id, &st)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// An owner's appearance and its cover image's blob name, if any.
+pub(crate) fn with_cover_blob(
+    s: &Sealer,
+    conn: &Connection,
+    kind: OwnerKind,
+    id: &str,
+) -> Result<(Appearance, Option<String>), String> {
+    Ok(match read(s, conn, kind, id)? {
+        Some(st) => (st.data.appearance, st.cover_blob),
+        None => (Appearance::default(), None),
+    })
 }
 
 impl Store {

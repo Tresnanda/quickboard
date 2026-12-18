@@ -369,6 +369,7 @@ impl OldAppearance {
             tint: self.tint.clone(),
             icon: self.icon.clone(),
             content_type: self.content_type.clone(),
+            ..Default::default()
         }
     }
 }

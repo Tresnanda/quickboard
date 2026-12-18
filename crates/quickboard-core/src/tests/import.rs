@@ -89,7 +89,14 @@ pub(super) fn assert_imported(core: &Core) {
         app(OwnerKind::Item, LOGO).content_type.as_deref(),
         Some("image")
     );
-    assert_eq!(core.list_appearance().unwrap().len(), 8);
+    // Four Items, two Environments and every Category: the 4→5 migration
+    // gave each of the fixture's nine Categories an explicit Silk style.
+    let rows = core.list_appearance().unwrap();
+    assert_eq!(rows.len(), 15);
+    assert!(rows
+        .iter()
+        .filter(|r| r.kind == OwnerKind::Category)
+        .all(|r| r.appearance.cover_style == Some(crate::CoverStyle::Silk)));
 
     let s = core.settings().unwrap();
     assert!(!s.confirm_delete && s.reduce_motion && !s.lock_on_blur && !s.sound_effects);

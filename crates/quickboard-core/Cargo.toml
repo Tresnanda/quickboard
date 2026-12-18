@@ -37,6 +37,11 @@ argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "z
 # Already in the workspace lockfile (via Tauri); pure Rust.
 png = "=0.17.16"
 
+# Dither covers can take their hue from a Category photo, which the cropper
+# saves as JPEG. Pure Rust; SIMD off so the decode (and so the hue) is the
+# same on every platform.
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+
 [dev-dependencies]
 # Per-test temp folders that are removed on drop.
 tempfile = "=3.27.0"
