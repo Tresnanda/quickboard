@@ -62,7 +62,7 @@ impl KeyProvider for CredentialKeys {
     }
 
     fn store(&self, key: &DataKey) -> Result<(), KeyError> {
-        self.write_raw(STANDARD.encode(key).as_bytes())
+        self.write_raw(STANDARD.encode(key.as_bytes()).as_bytes())
     }
 }
 
@@ -83,12 +83,7 @@ pub fn decode_key(raw: &[u8]) -> Result<DataKey, KeyError> {
 /// 32 bytes as a [`DataKey`]. The one place that builds a key from bytes, so a change to
 /// core's key type (M1d makes it non-`Copy`) touches only this function.
 pub fn key_from_bytes(bytes: &[u8]) -> Result<DataKey, KeyError> {
-    let mut key: DataKey = [0u8; 32];
-    if bytes.len() != key.len() {
-        return Err(KeyError::Malformed("bad DEK length".into()));
-    }
-    key.copy_from_slice(bytes);
-    Ok(key)
+    DataKey::from_slice(bytes).ok_or_else(|| KeyError::Malformed("bad DEK length".into()))
 }
 
 /// A key held only in this process: `--demo` and tests. Starts empty, so core mints one.
@@ -99,11 +94,14 @@ pub struct MemoryKeys {
 
 impl KeyProvider for MemoryKeys {
     fn load(&self) -> Result<Option<DataKey>, KeyError> {
-        Ok(*self.key.lock().unwrap_or_else(|e| e.into_inner()))
+        let held = self.key.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(held
+            .as_ref()
+            .and_then(|k| DataKey::from_slice(k.as_bytes())))
     }
 
     fn store(&self, key: &DataKey) -> Result<(), KeyError> {
-        *self.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(*key);
+        *self.key.lock().unwrap_or_else(|e| e.into_inner()) = DataKey::from_slice(key.as_bytes());
         Ok(())
     }
 }
@@ -116,8 +114,8 @@ mod tests {
     fn credential_keys_round_trip_as_base64_text() {
         let keys = CredentialKeys::new(Credentials::memory(), "quickboard-test", "dek");
         assert_eq!(keys.load().unwrap(), None);
-        keys.store(&[7u8; 32]).unwrap();
-        assert_eq!(keys.load().unwrap(), Some([7u8; 32]));
+        keys.store(&DataKey::from_bytes([7u8; 32])).unwrap();
+        assert_eq!(keys.load().unwrap(), Some(DataKey::from_bytes([7u8; 32])));
         let raw = keys.read_raw().unwrap().unwrap();
         assert_eq!(raw, STANDARD.encode([7u8; 32]).into_bytes());
     }
