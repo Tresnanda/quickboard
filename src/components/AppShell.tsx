@@ -13,6 +13,7 @@ import { CommandPalette } from "./CommandPalette";
 import { AccessibilityBanner } from "./AccessibilityBanner";
 import { UpdateBanner } from "./UpdateBanner";
 import { TrayNudge } from "./TrayNudge";
+import { UpgradeNotices } from "./UpgradeNotices";
 import { checkForUpdate } from "../lib/updater";
 import { Onboarding } from "./Onboarding";
 import { useConfetti } from "./Confetti";
@@ -104,6 +105,7 @@ export function AppShell() {
           <AccessibilityBanner />
           <UpdateBanner />
           <TrayNudge />
+          <UpgradeNotices />
           <AnimatePresence mode="wait">
             <motion.div
               key={pathname}

@@ -17,6 +17,7 @@ import { TINTS, TINT_NAMES, categoryTint, type TintName } from "../lib/tints";
 import { ICONS, defaultIcon, type IconName } from "../lib/icons";
 import type { ContentType } from "../lib/types";
 import { cn } from "../lib/utils";
+import { AUTH_FAIL_MESSAGE, authFailIcon, isAuthCancel } from "../lib/confidential-errors";
 
 // lazy so three.js stays out of app startup — loads on first modal open
 const ShaderHeader = lazy(() => import("./ShaderHeader"));
@@ -145,8 +146,17 @@ export function NewItemSheet() {
       await new Promise((r) => setTimeout(r, 480));
       setAddOpen(false);
       setEditItem(null);
-    } catch {
-      /* surfaced later */
+    } catch (err) {
+      // Editing a Confidential item (or clearing its flag) asks for Touch ID
+      // in core. A deliberate cancel stays quiet and keeps the sheet open.
+      if (!isAuthCancel(err)) {
+        const authFailed = String(err ?? "").startsWith("biometric");
+        toast({
+          message: authFailed ? AUTH_FAIL_MESSAGE : editItem ? "Couldn't save changes" : "Couldn't add that",
+          icon: authFailed ? authFailIcon(!!reduce) : undefined,
+          tone: "rose",
+        });
+      }
     } finally {
       setBusy(false);
     }

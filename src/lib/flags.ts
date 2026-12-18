@@ -4,9 +4,9 @@
 import { coreStore } from "./core-store";
 import { getFlags, updateFlags } from "./ipc";
 
-export type Flags = { onboarded: boolean; welcomed: boolean; traySeen: boolean };
+export type Flags = { onboarded: boolean; welcomed: boolean; traySeen: boolean; recoveryNudged: boolean };
 
-export const flagsStore = coreStore<Flags>({ onboarded: false, welcomed: false, traySeen: false }, getFlags, ["settings"]);
+export const flagsStore = coreStore<Flags>({ onboarded: false, welcomed: false, traySeen: false, recoveryNudged: false }, getFlags, ["settings"]);
 
 export function setFlag(flag: keyof Flags): void {
   flagsStore.set({ ...flagsStore.get(), [flag]: true });

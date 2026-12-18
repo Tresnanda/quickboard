@@ -1,11 +1,11 @@
 // In-app auto-update. Wraps the Tauri updater plugin (which checks the GitHub
 // Releases `latest.json` feed configured in tauri.conf.json) behind a tiny shared
 // store so the launch banner and the Settings row reflect one state. Download +
-// install happens in place; `relaunch()` swaps into the new build.
+// install happens in place; the shell's `restart_app` swaps into the new build.
 
 import { useSyncExternalStore } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
+import { restartApp } from "./ipc";
 
 export type UpdateStatus =
   | "idle" // nothing to show
@@ -92,12 +92,13 @@ export async function installUpdate(): Promise<void> {
     set({ status: "error", error: errText(e) });
     return; // the download/install itself failed — nothing was applied
   }
-  // Bytes are on disk now. The relaunch is separate and can be blocked (e.g. an
-  // older build without the process ACL) — if so, the update is still installed,
-  // so ask for a manual restart rather than reporting failure.
+  // Bytes are on disk now. Restart through the shell's restart_app: the
+  // plugin's relaunch() is swallowed by the keep-alive exit handler. If the
+  // restart still fails, the update is installed, so ask for a manual restart
+  // rather than reporting failure.
   set({ status: "ready", progress: 1 });
   try {
-    await relaunch();
+    await restartApp();
   } catch {
     set({ status: "restart_required" });
   }

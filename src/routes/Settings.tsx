@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ShieldCheck, Trash2, Check, RefreshCw, ArrowUpCircle, Download, Upload } from "lucide-react";
+import { useRouterState } from "@tanstack/react-router";
+import { ShieldCheck, Trash2, Check, RefreshCw, ArrowUpCircle, Download, Upload, KeyRound } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { save, open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { SlotText } from "slot-text/react";
@@ -14,7 +15,21 @@ import { ProfileEditor } from "../components/ProfileEditor";
 import { Avatar } from "../components/Avatar";
 import { Select } from "../components/Select";
 import { clearImageCache } from "../lib/image-cache";
-import { deleteItem, exportBackup as writeBackup, getAutostart, importBackup as readBackup, previewBackup, setAutostart } from "../lib/ipc";
+import {
+  confirmRecoveryKey,
+  createRecoveryKey,
+  deleteItem,
+  exportBackup as writeBackup,
+  getAutostart,
+  importBackup as readBackup,
+  onCoreEvent,
+  previewBackup,
+  recoveryStatus,
+  setAutostart,
+  type RecoveryStatus,
+} from "../lib/ipc";
+import { AUTH_FAIL_MESSAGE, authFailIcon, isAuthCancel } from "../lib/confidential-errors";
+import { RecoveryKeyDialog } from "../components/RecoveryKeyDialog";
 import { cn } from "../lib/utils";
 
 export function Settings() {
@@ -243,6 +258,7 @@ export function Settings() {
           <Row label="Lock on focus loss" hint="Hide revealed secrets when the app loses focus.">
             <Toggle on={settings.lockOnBlur} onChange={(v) => setSetting("lockOnBlur", v)} />
           </Row>
+          <RecoveryKeyRow />
           <div className="flex items-center gap-3 px-4 py-3">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] bg-[#e6f2ea] text-[#3f7a57]">
               <ShieldCheck size={16} />
@@ -293,6 +309,100 @@ export function Settings() {
       </div>
 
       <ProfileEditor open={profileOpen} onClose={() => setProfileOpen(false)} />
+    </div>
+  );
+}
+
+/**
+ * Settings → Security → Recovery key. Making one asks for Touch ID, then shows
+ * the code once; "I've saved it" confirms it. Replacing one makes the old code
+ * stop working. The upgrade nudge links here (`#recovery-key`).
+ */
+function RecoveryKeyRow() {
+  const confirm = useConfirm();
+  const toast = useToast();
+  const reduce = useReducedMotion();
+  const hash = useRouterState({ select: (s) => s.location.hash });
+  const [status, setStatus] = useState<RecoveryStatus | null>(null);
+  const [code, setCode] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const load = () =>
+      void recoveryStatus()
+        .then(setStatus)
+        .catch(() => {});
+    load();
+    return onCoreEvent(["settings"], load);
+  }, []);
+
+  // Arriving from the upgrade nudge: bring the row into view and tint it briefly.
+  useEffect(() => {
+    const el = rowRef.current;
+    if (hash !== "recovery-key" || !el) return;
+    el.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+    el.dataset.highlight = "true";
+    const t = window.setTimeout(() => delete el.dataset.highlight, 1600);
+    return () => window.clearTimeout(t);
+  }, [hash, reduce]);
+
+  async function make() {
+    if (working) return;
+    if (status?.created) {
+      const ok = await confirm({
+        title: "Replace your recovery key?",
+        message: "Your current recovery key will stop working. You'll see the new one once.",
+        confirmLabel: "Replace",
+      });
+      if (!ok) return;
+    }
+    setWorking(true);
+    try {
+      setCode(await createRecoveryKey());
+    } catch (e) {
+      if (!isAuthCancel(e)) {
+        const authFailed = String(e ?? "").startsWith("biometric");
+        toast({ message: authFailed ? AUTH_FAIL_MESSAGE : "Couldn't make a recovery key", icon: authFailed ? authFailIcon(!!reduce) : undefined, tone: "rose" });
+      }
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function saved() {
+    try {
+      setStatus(await confirmRecoveryKey());
+      setCode(null);
+      toast({ message: "Recovery key saved", icon: <Check size={14} strokeWidth={2.6} />, tone: "green" });
+    } catch {
+      toast({ message: "Couldn't record that. Try again", tone: "rose" });
+    }
+  }
+
+  const hint = !status?.created
+    ? "Unlocks your data if this Mac's keychain ever loses Quickboard's key. Not set up yet."
+    : !status.saved
+      ? "Made, but not confirmed as saved. Make a new one to see a key again."
+      : `Saved${status.createdAt ? ` on ${new Date(status.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}` : ""}. Lost it? Make a new one; the old one stops working.`;
+
+  return (
+    <div id="recovery-key" ref={rowRef} className="transition-colors duration-700 data-[highlight=true]:bg-[#f4f0fb]">
+      <Row label="Recovery key" hint={hint}>
+        <button
+          type="button"
+          onClick={() => void make()}
+          disabled={working || !status}
+          className={cn(
+            "qb-press flex h-[32px] shrink-0 items-center gap-1.5 rounded-[9px] px-3 text-[12px] font-semibold disabled:opacity-50",
+            status?.saved ? "border border-[var(--border)] bg-white text-[var(--ink)]" : "bg-[var(--ink)] text-white",
+          )}
+        >
+          {working ? <RefreshCw size={13} className={reduce ? "" : "animate-spin"} /> : <KeyRound size={13} />}
+          {working ? "Working…" : status?.created ? "Replace…" : "Create…"}
+        </button>
+      </Row>
+      <RecoveryKeyDialog code={code} onConfirm={saved} onClose={() => setCode(null)} />
     </div>
   );
 }

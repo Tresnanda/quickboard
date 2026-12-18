@@ -17,12 +17,34 @@ import { ShaderBakerProvider } from "./components/ShaderBaker";
 import { ConfirmProvider } from "./components/ConfirmDialog";
 import { installInputAssistOff } from "./lib/input-assist";
 import { boot } from "./lib/boot";
+import { startupState } from "./lib/ipc";
+import { RecoveryScreen } from "./components/RecoveryScreen";
 
 installInputAssistOff();
 
-// Render once core-owned state is loaded (main: after the one-time import).
-void boot("main").finally(() =>
-  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+/** Recovery mode: the keychain lost the key, so there is no core to boot.
+ * Outside Tauri (tests, a plain browser) the call fails: render the board. */
+async function inRecovery(): Promise<boolean> {
+  try {
+    return (await startupState()).mode === "recovery";
+  } catch {
+    return false;
+  }
+}
+
+void inRecovery().then((recovery) => {
+  const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
+  if (recovery) {
+    root.render(
+      <React.StrictMode>
+        <RecoveryScreen />
+      </React.StrictMode>,
+    );
+    return;
+  }
+  // Render once core-owned state is loaded (main: after the one-time import).
+  void boot("main").finally(() =>
+    root.render(
     <React.StrictMode>
       <ItemsProvider>
         <ToastProvider>
@@ -38,5 +60,6 @@ void boot("main").finally(() =>
         </ToastProvider>
       </ItemsProvider>
     </React.StrictMode>,
-  ),
-);
+    ),
+  );
+});

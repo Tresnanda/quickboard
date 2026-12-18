@@ -169,6 +169,27 @@ export const trayPasteEntry = (id: string) => invoke<void>("tray_paste_entry", {
 export const trayPasteItem = (id: string) => invoke<void>("tray_paste_item", { id });
 export const trayPasteClip = (id: string) => invoke<void>("tray_paste_clip", { id });
 
+// --- Startup, recovery key, quarantine notice ------------------------------------
+
+/** "recovery" when the keychain lost the key but this Mac has data. */
+export type StartupState = { mode: "ready" | "recovery" };
+export const startupState = () => invoke<StartupState>("startup_state");
+/** Tell the shell the recovery screen rendered (cancels its fallback dialog). */
+export const recoveryScreenShown = () => invoke<void>("recovery_screen_shown");
+/** Recovery mode only: restore the key from a code. Slow (a second or so). */
+export const restoreRecoveryKey = (code: string) => invoke<void>("restore_recovery_key", { code });
+export type RecoveryStatus = { created: boolean; saved: boolean; createdAt: number | null };
+export const recoveryStatus = () => invoke<RecoveryStatus>("recovery_status");
+/** Touch ID, then a new code (replacing any old one) to show once. */
+export const createRecoveryKey = () => invoke<string>("create_recovery_key");
+export const confirmRecoveryKey = () => invoke<RecoveryStatus>("confirm_recovery_key");
+export type QuarantineNotice = { count: number; folder: string };
+export const quarantineNotice = () => invoke<QuarantineNotice | null>("quarantine_notice");
+export const dismissQuarantineNotice = () => invoke<void>("dismiss_quarantine_notice");
+export const quitApp = () => invoke<void>("quit_app");
+/** Restart for real (the keep-alive exit handler swallows the plugin's relaunch). */
+export const restartApp = () => invoke<void>("restart_app");
+
 // --- Backup and system ----------------------------------------------------------
 
 export type BackupPreview = { importable: number; skipped: number };
