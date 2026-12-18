@@ -17,9 +17,6 @@ release/
 src-tauri/target/
 src-tauri/gen/schemas/
 
-# Tooling
-.superpowers/
-
 # Logs
 *.log
 npm-debug.log*
