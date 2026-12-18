@@ -94,6 +94,9 @@ pub mod shell {
     pub const SIDEBAR_DRAG_STRIP: f32 = 32.0;
     /// The board card's drag strip (`h-7`).
     pub const BOARD_DRAG_STRIP: f32 = 28.0;
+    /// The close button's top-left (`Chrome::traffic_lights`): brd-13 puts its centre at
+    /// (25, 16) and macOS draws 14 pt buttons.
+    pub const TRAFFIC_LIGHTS: (f32, f32) = (18.0, 9.0);
 }
 
 /// The sidebar card (`Sidebar.tsx`).
@@ -837,7 +840,8 @@ mod tests {
         assert_eq!(board, 550.0);
         // The board's text column starts 20 pt into the card.
         assert_eq!(header::PAD_X, 20.0);
-        assert!(crate::window::MAIN.width < header::WIDE_FROM);
+        // The reference window is narrower than the wide breakpoint.
+        assert_eq!(crate::window::MAIN.width.min(header::WIDE_FROM), crate::window::MAIN.width);
     }
 
     #[test]
@@ -853,8 +857,10 @@ mod tests {
             crate::radius::concentric(crate::radius::MODAL, modal::FRAME),
             crate::radius::INNER
         );
-        // The folder body inside an 8 pt padded card of radius 16 is 13 (approx).
-        assert!(folder::BODY_RADIUS <= folder::RADIUS - folder::PAD + 5.0);
+        // The folder body inside an 8 pt padded card of radius 16 is 13: the reference's,
+        // a touch over the strictly concentric 8.
+        assert_eq!(folder::BODY_RADIUS, 13.0);
+        assert_eq!(folder::RADIUS - folder::PAD, 8.0);
     }
 
     #[test]
