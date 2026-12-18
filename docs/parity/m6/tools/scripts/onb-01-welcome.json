@@ -1,0 +1,1 @@
+[{"t": 0.1, "key": "onb-get-started", "wait_s": 20, "type": "mark", "name": "ready"}, {"t": 0.15000000000000002, "type": "move", "x": 4, "y": 300}]

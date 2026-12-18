@@ -1,0 +1,11 @@
+[{"t":0.1,"key":"onb-get-started","wait_s":20,"type":"mark","name":"ready"},
+ {"t":1.0,"key":"onb-get-started"},
+ {"t":2.6,"focus_key":"onb-name","wait_s":5,"ring":false},{"t":2.7,"type":"type","text":"Work email"},
+ {"t":3.4,"focus_key":"onb-value","ring":false},{"t":3.5,"type":"type","text":"sam.rivera@example.com"},
+ {"t":4.2,"key":"onb-save"},
+ {"t":6.5,"shortcut":"ctrl+alt+space"},{"t":7.2,"type":"key","name":"Escape"},
+ {"t":8.5,"key":"onb-got-it","wait_s":5},
+ {"t":10.5,"key":"onb-skip-for-now","wait_s":5},
+ {"t":12.5,"key":"onb-clipboard-history","wait_s":5},
+ {"t":14.0,"key":"onb-clipboard-history"},
+ {"t":15.5,"key":"onb-clipboard-history"}]

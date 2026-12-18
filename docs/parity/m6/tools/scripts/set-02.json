@@ -1,0 +1,1 @@
+[{"t":0.1,"key":"settings-title","wait_s":20,"type":"mark","name":"ready"},{"t":0.5,"type":"scroll","key":"settings-scroll","dy":-531,"dur":0.3},{"t":1.2,"key":"clipboard-history"},{"t":1.3,"type":"move","x":5,"y":5}]

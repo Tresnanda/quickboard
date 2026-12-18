@@ -1,0 +1,5 @@
+[{"t":0.1,"key":"settings-title","wait_s":20,"type":"mark","name":"ready"},
+ {"t":0.5,"type":"scroll","key":"settings-scroll","dy":-531,"dur":0.3},
+ {"t":2.0,"key":"reduce-motion"},
+ {"t":3.4,"key":"reduce-motion"},
+ {"t":5.0,"key":"density-compact"}]

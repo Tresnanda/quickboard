@@ -14,6 +14,8 @@ Every Rune line in the project lives in this crate.
 cargo run -p quickboard-app                       # the dogfood app (its own data and keychain entry)
 cargo run -p quickboard-app -- --demo             # debug builds: throwaway demo data, in-memory key
 cargo run -p quickboard-app -- --import-from DIR  # copy a Quickboard data folder + its key into dogfood
+cargo run -p quickboard-app -- --first-run        # debug builds: empty demo data, so onboarding shows
+cargo run -p quickboard-app -- --demo --scene settings  # open straight onto Settings
 ```
 
 The binary is `quickboard` (`rune bundle` names `CFBundleExecutable` after it).
@@ -38,7 +40,8 @@ A script step `{"t":0.3,"shortcut":"ctrl+alt+space"}` fires the registered globa
 To wait for an element without tapping it, use `{"focus_key":"summon-query","wait_s":15,"ring":false}`.
 A step with only `"key"` taps it, which in Summon picks a row.
 `QUICKBOARD_MOTION=exact|canonical` (debug builds) picks the motion set (`motion::DEFAULT_SET`
-is canonical). The Summon parity tooling and results live in `docs/parity/m3-summon.md`.
+is canonical). The Summon parity tooling and results live in `docs/parity/m3-summon.md`; Settings, onboarding and
+the recovery screen in `docs/parity/m6-settings-onboarding.md`.
 
 ## Layout
 
@@ -47,12 +50,16 @@ is canonical). The Summon parity tooling and results live in `docs/parity/m3-sum
 | `app` | builds the `rune::App`: board = primary window; `summon` and `tray` = shared windows over one `AppState`; shortcuts; menu-bar icon on `on_ready` |
 | `state` | `AppState`, `Board` snapshot (items, clips, environments, appearance, settings), `Boot`, panel toggles, copy → paste |
 | `summon` | the Summon panel (M3): session state, keys, actions (paste, copy, save, stage, Touch ID); `summon::view` builds it |
+| `main_window` | the board window's layers: the recovery screen alone, else the board with onboarding and Settings' overlays on top |
+| `settings` | Settings (M6): `settings::view::settings_page` for M5's shell (`settings_window` is a stand-in shell until then), backup, clear-all, the recovery key flow, `updates::Updater` (a stub until M7); `settings::kit` holds temporary primitives (switch, segmented, button, select, confirm, toasts) until `src/ui/` lands |
+| `onboarding` | the six-beat first run (M6) over the real Summon and Tray hotkeys; sets core's onboarded flags |
+| `recovery` | the recovery screen (M6): data but no key → type the recovery code, restore, reopen onto the board |
 | `motion` | `MotionSet::{Exact, Canonical}`: catalog sites (`SUM-15`…) → Rune curves; reduced motion |
 | `style` | theme tokens → Rune (colours, text styles, shadows, Hugeicons) |
 | `placement` | where Summon (a third of the free height down, pointer's display) and the Tray show |
 | `thumbs` | 36 pt image thumbnails for Summon rows, decoded off the UI thread |
 | `core_link` | opens core on a Rune task; core events → `task::serve` → `AppHandle::update` |
-| `views` | placeholder board and Tray views; keys `item-<id>`, `entry-<id>`, `clip-<id>` |
+| `views` | placeholder board and Tray views (Settings mounts `settings_window`); keys `item-<id>`, `entry-<id>`, `clip-<id>` |
 | `menu_bar` | tray icon + menu (Open Quickboard, Summon, Show Tray, Settings…, Open at Login, Quit) |
 | `paste` | waits for the previous app on Rune's timer thread, then sends ⌘V |
 | `platform` | `RunePasteboard` (all OSes), `macos` (paste host, Touch ID), `stub` (other OSes) |
