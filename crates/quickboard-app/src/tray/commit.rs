@@ -59,6 +59,10 @@ pub fn content_type(e: &TrayEntry) -> &'static str {
     }
 }
 
+/// The 1 pt border every bordered box here has. CSS lays it out around the padding; Rune draws
+/// it inside, so each padding grows by it.
+const EDGE: f32 = 1.0;
+
 fn type_label(t: &str) -> &'static str {
     match t {
         "link" => "Link",
@@ -440,7 +444,7 @@ pub fn sheet(s: &AppState, motion: Motion) -> Option<[El; 2]> {
         .label("Save to board")
         .w(t::WIDTH)
         .max_w_full()
-        .padding(t::PAD)
+        .padding(t::PAD + EDGE)
         .gap(t::GAP)
         .radius(radius::MODAL)
         .fill(color(t::FILL))
@@ -597,7 +601,7 @@ fn field(s: &AppState, sheet: &CommitSheet, f: Field, motion: Motion) -> El {
             .role("listbox")
             .min_w(160.0)
             .max_h(t::SUGGEST_MAX_H)
-            .padding(4.0)
+            .padding(4.0 + EDGE)
             .radius(t::SUGGEST_RADIUS)
             .fill(color(c::ELEV))
             .border(1.0, color(c::HAIR))
@@ -642,7 +646,7 @@ fn field(s: &AppState, sheet: &CommitSheet, f: Field, motion: Motion) -> El {
 fn fields(s: &AppState, sheet: &CommitSheet, motion: Motion) -> El {
     inner_card(
         row()
-            .padding(t::FIELDS_PAD)
+            .padding(t::FIELDS_PAD + EDGE)
             .gap(t::FIELDS_GAP)
             .child(field(s, sheet, Field::Environment, motion))
             .child(field(s, sheet, Field::Category, motion)),
@@ -657,7 +661,7 @@ fn rows(s: &AppState, sheet: &CommitSheet, pending: &[&TrayEntry], motion: Motio
         .key("commit-rows")
         .role("list")
         .label("Staged items")
-        .padding(t::ROWS_PAD)
+        .padding(t::ROWS_PAD + EDGE)
         .gap(t::ROWS_GAP)
         .motion(row_m.enter_spring());
     for e in pending {
@@ -773,10 +777,10 @@ fn rows(s: &AppState, sheet: &CommitSheet, pending: &[&TrayEntry], motion: Motio
                 .radius(t::ROW_RADIUS)
                 .fill(color(t::ROW_FILL))
                 .border(1.0, color(t::ROW_BORDER))
-                .pt(t::ROW_PAD_Y)
-                .pb(t::ROW_PAD_Y)
-                .pl(t::ROW_PAD_LEFT)
-                .pr(t::ROW_PAD_RIGHT)
+                .pt(t::ROW_PAD_Y + EDGE)
+                .pb(t::ROW_PAD_Y + EDGE)
+                .pl(t::ROW_PAD_LEFT + EDGE)
+                .pr(t::ROW_PAD_RIGHT + EDGE)
                 .opacity(if skipped { t::SKIPPED } else { 1.0 })
                 .opacity_motion(skip_m.enter)
                 .transition(Transition::asymmetric(

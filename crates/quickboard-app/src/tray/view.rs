@@ -34,6 +34,10 @@ pub const CLIP_SEARCH_KEY: &str = "clip-search";
 
 const CLEAR: Rgba = Rgba::black(0.0);
 
+/// Seconds before a hint shows: the TS Tray's hints are `title` attributes, which macOS shows
+/// after about a second, not Rune's default half second.
+const HELP_DELAY: f64 = 1.0;
+
 /// Everything a builder needs besides the state.
 #[derive(Clone, Copy)]
 struct Ctx {
@@ -219,6 +223,8 @@ fn tab(s: &AppState, view: View, glyph: Icon, label: &str, count: usize, k: Ctx)
             .radius(t::TAB_RADIUS)
             .fill(color(c::ELEV))
             .matched(format!("tray-tab-pill-{}", s.tray_ui.generation))
+            // Glides in its own paint order, as `layoutId` does: under the drop overlay.
+            .matched_in_place()
             .matched_motion(pill_m.enter_spring());
         b = b.child(shadow(pill, t::TAB_PILL));
     }
@@ -260,6 +266,7 @@ fn select_all(all: bool, k: Ctx) -> El {
         .role("button")
         .label(label)
         .help(label)
+        .help_delay(HELP_DELAY)
         .size(t::HEADER_BUTTON, t::HEADER_BUTTON)
         .radius(t::BUTTON_RADIUS)
         .justify_center()
@@ -470,6 +477,8 @@ fn lane_chip(
                 .radius(radius::FULL)
                 .fill(color(c::INK))
                 .matched(format!("tray-lane-pill-{}", s.tray_ui.generation))
+                // Glides in its own paint order, as `layoutId` does: under the drop overlay.
+                .matched_in_place()
                 .matched_motion(pill_m.enter_spring()),
         );
     } else {
@@ -1087,6 +1096,7 @@ fn action_button(key: String, label: &str, glyph: Icon, ink: Rgba, danger: bool,
         .role("button")
         .label(label.to_owned())
         .help(label.to_owned())
+        .help_delay(HELP_DELAY)
         .size(t::ACTION, t::ACTION)
         .radius(t::BUTTON_RADIUS)
         .justify_center()
@@ -1135,6 +1145,7 @@ fn tray_row(s: &AppState, r: Row, any_selected: bool, lanes: bool, k: Ctx) -> El
         }))
         .hover_group()
         .help(row_hint(can_paste, can_drag, movable))
+        .help_delay(HELP_DELAY)
         .cursor(if can_paste {
             Cursor::Pointer
         } else if can_drag {
@@ -1344,6 +1355,7 @@ fn row_move_button(id: &str, open: bool, k: Ctx) -> El {
         .role("button")
         .label("Move to lane")
         .help("Move to lane")
+        .help_delay(HELP_DELAY)
         .w(t::MOVE_W)
         .h(t::ACTION)
         .gap(t::MOVE_GLYPH_GAP)

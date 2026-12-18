@@ -12,6 +12,7 @@
 //! - [`drag`] turns rows into OS drag items; drops are handled here.
 
 pub mod commit;
+pub mod demo;
 pub mod drag;
 pub mod nudge;
 pub mod thumbs;
@@ -29,6 +30,9 @@ use rune::{row, Cx, El, Key, KeyEvent, TextEdit, Tx};
 use crate::paste::{paste_when_frontmost, PasteOutcome};
 use crate::state::{AppState, Boot, Page};
 
+/// How far the board's content pane sits in from the window (measured on `brd-12`).
+const BOARD_PANE_INSET: f32 = 10.0;
+
 /// The main window's view with what the Tray hands it on top: the nudge (pinned top-right
 /// until the board places it, M5) and the commit sheet. `app` wraps the board's view in this.
 pub fn main_overlays(root: El, s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -40,7 +44,9 @@ pub fn main_overlays(root: El, s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.boot == Boot::Ready && s.page == Page::Board {
         let (w, _) = cx.window_size();
         if let Some(n) = nudge::nudge(s, motion, w) {
-            let inset = quickboard_theme::tray::nudge::INSET;
+            // TrayNudge sits 12 pt inside the board's content pane, which is 10 pt in from the
+            // window; until M5 hands over its pane, pin to where that lands in the window.
+            let inset = quickboard_theme::tray::nudge::INSET + BOARD_PANE_INSET;
             root = root.child(
                 row()
                     .key("tray-nudge-slot")

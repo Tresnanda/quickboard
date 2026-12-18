@@ -70,7 +70,8 @@ pub fn menu_surface(
         .role("menu")
         .min_w(min_w)
         .max_h(max_h)
-        .padding(t::MENU_PAD)
+        // CSS lays the 1 pt border out around the padding; Rune draws it inside.
+        .padding(t::MENU_PAD + 1.0)
         .radius(t::MENU_RADIUS)
         .fill(color(c::ELEV))
         .border(1.0, color(t::MENU_BORDER))

@@ -240,6 +240,9 @@ pub fn seed(core: &Core) -> Result<(), String> {
         let is_url = quickboard_core::clipboard::is_url(value);
         core.tray_add_text(label, value, is_url, None, false)?;
     }
+    if crate::tray::demo::wanted() {
+        crate::tray::demo::seed(core)?;
+    }
     Ok(())
 }
 
