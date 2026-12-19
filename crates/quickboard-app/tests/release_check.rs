@@ -26,7 +26,12 @@ use rune_update::store::MemoryUpdateStore;
 use rune_update::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const REPO_URL: &str = "https://github.com/Tresnanda/quickboard";
+
+/// The repository the assets point at: the real one, or `QB_RELEASE_REPO`'s test repository.
+fn repo_url() -> String {
+    let repo = std::env::var("QB_RELEASE_REPO").unwrap_or_else(|_| "Tresnanda/quickboard".into());
+    format!("https://github.com/{repo}")
+}
 
 fn release_dir() -> PathBuf {
     std::env::var_os("QB_RELEASE_DIR")
@@ -77,7 +82,10 @@ fn the_bridge_verifies_like_the_tauri_updater() {
     );
     assert_eq!(
         json_str(&feed, "url"),
-        format!("{REPO_URL}/releases/download/v{VERSION}/quickboard.app.tar.gz")
+        format!(
+            "{}/releases/download/v{VERSION}/quickboard.app.tar.gz",
+            repo_url()
+        )
     );
     let tarball = std::fs::read(dir.join("quickboard.app.tar.gz")).unwrap();
 
@@ -99,7 +107,7 @@ struct Folder {
 
 impl Transport for Folder {
     fn get(&self, req: &HttpRequest) -> Result<HttpResponse, TransportError> {
-        let latest = format!("{REPO_URL}/releases/latest/download/{MANIFEST_ASSET}");
+        let latest = format!("{}/releases/latest/download/{MANIFEST_ASSET}", repo_url());
         let body = if req.url == latest {
             self.manifest.clone()
         } else if req.url == self.payload_url {
@@ -129,13 +137,14 @@ fn the_rune_manifest_verifies_like_the_app() {
     let zip = format!("quickboard_{VERSION}_aarch64.app.zip");
     let folder = Folder {
         manifest: std::fs::read(dir.join(MANIFEST_ASSET)).unwrap(),
-        payload_url: format!("{REPO_URL}/releases/download/v{VERSION}/{zip}"),
+        payload_url: format!("{}/releases/download/v{VERSION}/{zip}", repo_url()),
         payload: std::fs::read(dir.join(&zip)).unwrap(),
     };
-    // A build one step older than this release asks.
+    // A build older than this release asks, on the feed the app would read.
+    let repo = std::env::var("QB_RELEASE_REPO").ok();
     let engine = UpdateEngine::new(
         updater::config(&PRODUCTION, "0.0.1", key),
-        Arc::new(updater::feed()),
+        Arc::new(updater::feed_from(updater::repo_override(repo.as_deref()))),
         Arc::new(folder),
         Arc::new(MemoryUpdateStore::default()),
     );

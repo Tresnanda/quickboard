@@ -30,7 +30,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-REPO="Tresnanda/quickboard"
+# QB_RELEASE_REPO: a public test repository for the M7 install test (docs/m7-cutover.md).
+REPO="${QB_RELEASE_REPO:-Tresnanda/quickboard}"
 BUNDLE_ID="tech.treshnanda.quickboard"
 APP_NAME="quickboard"
 EXE="quickboard"
@@ -95,6 +96,7 @@ elif [ "$VERSION" = "1.0.0" ]; then
 fi
 
 WITH_BRIDGE=""; [ "$BRIDGE" -eq 1 ] && WITH_BRIDGE=", with the Tauri bridge"
+[ "$REPO" = "Tresnanda/quickboard" ] || echo "--> QB_RELEASE_REPO: asset URLs point at $REPO, not the real repository"
 step "Releasing quickboard $TAG (Rune manifest sequence $SEQUENCE)$WITH_BRIDGE"
 rm -rf "$OUT"; mkdir -p "$OUT"
 STAGE="$OUT/stage"; mkdir -p "$STAGE"
@@ -310,7 +312,7 @@ fi
 # --- Read it back the way the updaters will ------------------------------------------------------
 
 step "Verifying the assets as the Tauri updater and the Rune app will"
-CHECK_ENV=(QB_RELEASE_DIR="$OUT")
+CHECK_ENV=(QB_RELEASE_DIR="$OUT" QB_RELEASE_REPO="$REPO")
 if [ "$DRY" -eq 1 ]; then
   CHECK_ENV+=(QB_RUNE_PUBKEY_FILE="$KEYS/rune-update.pub")
   if [ -n "${TAURI_KEY:-}" ]; then CHECK_ENV+=(QB_TAURI_PUBKEY_FILE="$TAURI_KEY.pub"); else CHECK_ENV+=(QB_TAURI_PUBKEY_FILE=""); fi

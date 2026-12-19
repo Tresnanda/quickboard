@@ -90,9 +90,37 @@ pub fn config(identity: &Identity, version: &str, key: [u8; 32]) -> UpdaterConfi
     config
 }
 
-/// The feed: [`MANIFEST_ASSET`] of the latest GitHub release.
+/// The feed: [`MANIFEST_ASSET`] of the latest release of `Tresnanda/quickboard`, or of the
+/// repository [`REPO_OVERRIDE_ENV`] names.
 pub fn feed() -> GitHubReleasesFeed {
-    GitHubReleasesFeed::latest_download(FEED_OWNER, FEED_REPO).with_asset_name(MANIFEST_ASSET)
+    feed_from(repo_override(
+        std::env::var(REPO_OVERRIDE_ENV).ok().as_deref(),
+    ))
+}
+
+/// `owner/repo` of a public test repository to update from instead (the M7 install test,
+/// `docs/m7-cutover.md`). Manifests from it still need the embedded key's signature and the
+/// team's code signature, so it can't install anything this build wouldn't.
+pub const REPO_OVERRIDE_ENV: &str = "QB_UPDATE_REPO";
+
+/// A well-formed `owner/repo`, else `None` (the real feed).
+pub fn repo_override(value: Option<&str>) -> Option<(String, String)> {
+    let (owner, repo) = value?.trim().split_once('/')?;
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    (ok(owner) && ok(repo) && !repo.contains("..")).then(|| (owner.into(), repo.into()))
+}
+
+/// The feed on `repo` (`None`: the real one).
+pub fn feed_from(repo: Option<(String, String)>) -> GitHubReleasesFeed {
+    let (owner, name) = repo.unwrap_or_else(|| (FEED_OWNER.into(), FEED_REPO.into()));
+    if owner != FEED_OWNER || name != FEED_REPO {
+        eprintln!("quickboard: updates come from {owner}/{name} ({REPO_OVERRIDE_ENV})");
+    }
+    GitHubReleasesFeed::latest_download(owner, name).with_asset_name(MANIFEST_ASSET)
 }
 
 /// Builds the platform backend; runs once, off the UI thread (it inspects the bundle and sweeps
@@ -223,12 +251,28 @@ mod tests {
     fn the_rune_feed_never_reads_the_tauri_feed() {
         assert_ne!(MANIFEST_ASSET, "latest.json");
         assert_eq!(
-            feed().latest_download_url().as_deref(),
+            feed_from(None).latest_download_url().as_deref(),
             Some(
                 "https://github.com/Tresnanda/quickboard/releases/latest/download/\
                  quickboard-update.json"
             )
         );
+    }
+
+    #[test]
+    fn a_test_repository_can_stand_in_for_the_feed() {
+        let test = repo_override(Some("Tresnanda/quickboard-update-test"));
+        assert_eq!(
+            feed_from(test).latest_download_url().as_deref(),
+            Some(
+                "https://github.com/Tresnanda/quickboard-update-test/releases/latest/download/\
+                 quickboard-update.json"
+            )
+        );
+        for bad in ["", "nope", "a/", "/b", "a/b/c", "a/..", "a b/c", "a/b?x"] {
+            assert_eq!(repo_override(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(repo_override(None), None);
     }
 
     #[test]
@@ -265,7 +309,7 @@ mod tests {
             format!("--artifact {ARTIFACT}"),
             format!("--channel {CHANNEL}"),
             format!("MANIFEST_ASSET=\"{MANIFEST_ASSET}\""),
-            format!("REPO=\"{FEED_OWNER}/{FEED_REPO}\""),
+            format!("REPO=\"${{QB_RELEASE_REPO:-{FEED_OWNER}/{FEED_REPO}}}\""),
         ] {
             assert!(script.contains(&needle), "release-rune.sh lacks {needle}");
         }
