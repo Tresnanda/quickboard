@@ -289,6 +289,29 @@ crates/quickboard-app/bundle/rune-update.pub`. Report any failure before going o
 - [ ] Commit `crates/quickboard-app/bundle/rune-update.pub` ("quickboard-app: the Rune update key")
   and push. Review the diff: only the public key line.
 
+### 4b. A password on the existing Tauri updater key (once, owner agreed 2026-12-19)
+
+`~/.tauri/quickboard.key` was created with an **empty** password, and `release.sh` /
+`release-rune.sh` now refuse an empty one. Add a password to the **same key pair**. Never run
+`tauri signer generate -f`: that makes a new key pair, and every installed app (they embed the
+current public key, `src-tauri/tauri.conf.json` → `plugins.updater.pubkey`) would then reject every
+update.
+
+- [ ] Back up: `cp -p ~/.tauri/quickboard.key ~/dev/tmp/quickboard.key.bak-<ts>`, and ask the owner
+  to store a copy of the key file in their password manager.
+- [ ] The key file is base64 of a minisign secret key. Decode it to a scratch file
+  (`base64 -d`), then change its password with `minisign -C -s <scratch>` (`brew install
+  minisign` if missing). The old password is empty (press Return); the **owner types the new one**
+  in a terminal (`kybern_run_in_terminal`), and stores it in their password manager. It never
+  appears in chat, logs or files.
+- [ ] Re-encode with the same wrapping as the original file (compare: trailing newline or not)
+  and write it back to `~/.tauri/quickboard.key`, mode 600. Delete the scratch files.
+- [ ] Prove it: sign a test file with the Tauri signer (`pnpm tauri signer sign -k
+  ~/.tauri/quickboard.key …`, password from the owner via `kybern_request_secret`) and verify the
+  signature against the **public key in `tauri.conf.json`** with the same `minisign-verify` check
+  `release-rune.sh` uses. Also check that an empty password is now refused.
+- [ ] If anything fails: restore the backup and stop.
+
 ### 5. Build v1.0.0
 
 - [ ] `crates/quickboard-app/Cargo.toml` says `version = "1.0.0"` (it does; `Cargo.lock` matches).
