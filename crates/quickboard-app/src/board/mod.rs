@@ -217,6 +217,10 @@ pub struct BoardUi {
     pub env_list_open: bool,
     /// Bumped on every view change (Home, a folder, Favorites), keying the zoom (BRD-30).
     pub view_gen: u64,
+    /// The view generation the board's list was last put at its top for. The scroll viewport
+    /// (`items`) outlives the views inside it, so without this a new view opened where the
+    /// last one was scrolled to.
+    pub top_for: Option<u64>,
     /// Where a folder zoom starts, in units of the view (BRD-31).
     pub zoom_origin: (f32, f32),
     pub detail: Option<Detail>,
@@ -268,6 +272,7 @@ impl Default for BoardUi {
             type_menu: false,
             env_list_open: true,
             view_gen: 0,
+            top_for: None,
             zoom_origin: (0.5, t::zoom::HOME_ORIGIN_Y),
             detail: None,
             sheet: None,
@@ -649,7 +654,14 @@ impl AppState {
             // motion; a poll's commit would otherwise unmount at once.
             tx.animated();
         }
-        self.board_pictures(changed)
+        let changed = self.board_pictures(changed);
+        // The first board, and every new view, starts at its top.
+        if self.ui.env_init && self.page == Page::Board && self.ui.top_for != Some(self.ui.view_gen)
+        {
+            self.ui.top_for = Some(self.ui.view_gen);
+            tx.scroll_to_y("items", 0.0);
+        }
+        changed
     }
 
     /// Toasts, timers and the launch scope. True when something visible changed.
