@@ -47,8 +47,11 @@ pub fn build(launch: Launch) -> App<AppState> {
     };
     let mut app = App::new(spec);
     if launch.hidden {
-        // A login launch (`--hidden`): the board waits in the menu bar until it's opened.
-        app = app.window_options(WindowOptions::default().visible(false));
+        // A login launch (`--hidden`): the board waits in the menu bar until it's opened, with no
+        // native window until then (`AppHandle::open` creates it, shown and focused). A primary
+        // window created hidden instead (`visible(false)`) kept one core busy on macOS until it
+        // showed; with no window, Rune has nothing of the board's to redraw or wake for.
+        app = app.windowless();
     }
     let mut app = app
         // Closing the board hides it; the menu-bar icon and the panels keep the app running.
@@ -100,21 +103,54 @@ pub fn build(launch: Launch) -> App<AppState> {
     let state_launch = Arc::clone(&launch);
     let app = app.init(move || AppState::new(handle, panels, state_launch));
     let handle = app.handle();
-    let menu_bar = launch.menu_bar;
-    let hidden = launch.hidden;
-    let cycle = launch.demo_flags.cycle.clone();
-    app.on_ready(move |_| {
-        if !cycle.is_empty() {
-            demo_cycle(handle.clone(), cycle.clone());
+    let started = Started {
+        handle: handle.clone(),
+        name: identity.name,
+        hidden: launch.hidden,
+        menu_bar: launch.menu_bar,
+        cycle: launch.demo_flags.cycle.clone(),
+    };
+    if launch.hidden {
+        // No window, so no `on_ready`: an update queued before `run` runs on the main thread as
+        // the event loop starts (`Resumed`), before any frame.
+        handle.update(move |_, _| started.run());
+        app
+    } else {
+        // `on_ready` runs once per native window creation; the board is only created once
+        // here, as it hides rather than closes.
+        let mut started = Some(started);
+        app.on_ready(move |_| {
+            if let Some(started) = started.take() {
+                started.run();
+            }
+        })
+    }
+}
+
+/// What runs once the app has started, on the main thread: the board's first frame, or for a
+/// hidden launch the event loop's start.
+struct Started {
+    handle: rune::AppHandle<AppState>,
+    name: &'static str,
+    hidden: bool,
+    menu_bar: bool,
+    cycle: Vec<f64>,
+}
+
+impl Started {
+    fn run(self) {
+        let handle = self.handle;
+        if !self.cycle.is_empty() {
+            demo_cycle(handle.clone(), self.cycle);
         }
         // A relaunch after an update reports in to the supervisor that started it.
         rune::handoff::signal_ready();
-        if hidden {
+        if self.hidden {
             // macOS: menu bar only (accessory) until the board opens, like the Tauri app.
             handle.set_dock_icon(false);
         }
-        if menu_bar {
-            match crate::menu_bar::create(handle.clone(), identity.name) {
+        if self.menu_bar {
+            match crate::menu_bar::create(handle.clone(), self.name) {
                 Ok(tray) => handle.update(move |s, _| {
                     s.menu_bar = Some(tray);
                     s.read_launch_at_login();
@@ -122,7 +158,7 @@ pub fn build(launch: Launch) -> App<AppState> {
                 Err(e) => eprintln!("quickboard: menu-bar icon: {e}"),
             }
         }
-    })
+    }
 }
 
 /// `QUICKBOARD_DEMO_CYCLE`: open the board at the first time, close it at the next, and so on.
