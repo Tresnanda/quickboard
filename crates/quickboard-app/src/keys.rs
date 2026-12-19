@@ -92,6 +92,15 @@ pub struct MemoryKeys {
     key: Mutex<Option<DataKey>>,
 }
 
+impl MemoryKeys {
+    /// Holding `key` from the start: a demo folder kept between runs (`QUICKBOARD_DEMO_DIR`).
+    pub fn holding(key: DataKey) -> Self {
+        MemoryKeys {
+            key: Mutex::new(Some(key)),
+        }
+    }
+}
+
 impl KeyProvider for MemoryKeys {
     fn load(&self) -> Result<Option<DataKey>, KeyError> {
         let held = self.key.lock().unwrap_or_else(|e| e.into_inner());

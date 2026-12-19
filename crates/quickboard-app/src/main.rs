@@ -39,8 +39,9 @@ fn main() -> ExitCode {
         };
         return import(PathBuf::from(dir));
     }
-    let first_run = cfg!(debug_assertions) && args.iter().any(|a| a == "--first-run");
-    let demo = first_run || (cfg!(debug_assertions) && args.iter().any(|a| a == "--demo"));
+    let allowed = quickboard_app::demo::ALLOWED;
+    let first_run = allowed && args.iter().any(|a| a == "--first-run");
+    let demo = first_run || (allowed && args.iter().any(|a| a == "--demo"));
     // Demo runs are throwaway and may run beside the real app (and headless snapshots).
     if !demo && !rune::single_instance(BUILD.bundle_id) {
         return ExitCode::SUCCESS;

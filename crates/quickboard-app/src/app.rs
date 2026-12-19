@@ -102,7 +102,11 @@ pub fn build(launch: Launch) -> App<AppState> {
     let handle = app.handle();
     let menu_bar = launch.menu_bar;
     let hidden = launch.hidden;
+    let cycle = launch.demo_flags.cycle.clone();
     app.on_ready(move |_| {
+        if !cycle.is_empty() {
+            demo_cycle(handle.clone(), cycle.clone());
+        }
         // A relaunch after an update reports in to the supervisor that started it.
         rune::handoff::signal_ready();
         if hidden {
@@ -119,6 +123,26 @@ pub fn build(launch: Launch) -> App<AppState> {
             }
         }
     })
+}
+
+/// `QUICKBOARD_DEMO_CYCLE`: open the board at the first time, close it at the next, and so on.
+fn demo_cycle(handle: rune::AppHandle<AppState>, at: Vec<f64>) {
+    let _ = std::thread::Builder::new()
+        .name("quickboard-demo-cycle".into())
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            for (i, t) in at.into_iter().enumerate() {
+                let wait = std::time::Duration::from_secs_f64(t.max(0.0));
+                std::thread::sleep(wait.saturating_sub(start.elapsed()));
+                handle.update(move |s, _| {
+                    if i % 2 == 0 {
+                        s.open_board(s.page);
+                    } else {
+                        s.handle.hide();
+                    }
+                });
+            }
+        });
 }
 
 /// ⌘Q (a person's quit) hides the board and the Dock icon and keeps the app in the menu bar,

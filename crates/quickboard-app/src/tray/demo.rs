@@ -16,7 +16,7 @@ const PASTED_IMAGE: &[u8] = include_bytes!("../../assets/demo/pasted-image-1.png
 
 /// Whether `QUICKBOARD_DEMO=tray` asks for the Tray reference content.
 pub fn wanted() -> bool {
-    cfg!(debug_assertions) && std::env::var("QUICKBOARD_DEMO").as_deref() == Ok("tray")
+    crate::demo::ALLOWED && std::env::var("QUICKBOARD_DEMO").as_deref() == Ok("tray")
 }
 
 /// The clips, oldest first (the Clipboard view lists them newest first).

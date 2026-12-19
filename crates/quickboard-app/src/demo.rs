@@ -4,12 +4,18 @@
 //! (`sum-*`) show this content; the three images are crops of their thumbnails. Used by `--demo`
 //! (debug builds), headless tests and snapshots.
 
+pub mod heavy;
+
 use std::sync::Mutex;
 use std::time::Duration;
 
 use quickboard_core::appearance::{AppearancePatch, OwnerKind};
 use quickboard_core::platform::{Capture, ChangeCount, Pasteboard, PasteboardError};
 use quickboard_core::{Core, SettingsPatch};
+
+/// Whether this build takes `--demo`, `--first-run` and the `QUICKBOARD_DEMO*` knobs: debug
+/// builds, and release builds with the `perf-demo` feature (for measuring; never shipped).
+pub const ALLOWED: bool = cfg!(any(debug_assertions, feature = "perf-demo"));
 
 /// What a demo Item holds.
 #[derive(Clone, Copy, Debug)]

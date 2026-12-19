@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use quickboard_core::crypto::DataKey;
 use quickboard_core::platform::KeyProvider;
 use quickboard_core::{Core, OpenError, Paths};
 
@@ -61,17 +62,31 @@ pub struct DemoFlags {
     pub update: Option<String>,
     /// The local hour the greeting uses (snapshots pin it).
     pub hour: Option<u32>,
+    /// Seed the board-sized dataset ([`crate::demo::heavy`]) instead of the reference demo.
+    pub heavy: bool,
+    /// Keep the demo data in this folder (with a fixed key) and reopen it on the next run,
+    /// instead of a throwaway folder: seeding the heavy dataset takes a while.
+    pub dir: Option<PathBuf>,
+    /// Seconds after launch at which the board opens, closes, opens again, and so on: measures
+    /// a hidden launch, an open and a reopen without a menu-bar icon to click.
+    pub cycle: Vec<f64>,
 }
 
 impl DemoFlags {
-    /// From `QUICKBOARD_DEMO_AX` (`on` / `off`), `QUICKBOARD_DEMO_UPDATE` (a version) and
-    /// `QUICKBOARD_DEMO_HOUR` (0–23).
+    /// From `QUICKBOARD_DEMO_AX` (`on` / `off`), `QUICKBOARD_DEMO_UPDATE` (a version),
+    /// `QUICKBOARD_DEMO_HOUR` (0–23), `QUICKBOARD_DEMO=heavy`, `QUICKBOARD_DEMO_DIR` (a folder)
+    /// and `QUICKBOARD_DEMO_CYCLE` (seconds, comma-separated).
     pub fn from_env() -> DemoFlags {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         DemoFlags {
             ax_granted: var("QUICKBOARD_DEMO_AX").map(|v| v != "off"),
             update: var("QUICKBOARD_DEMO_UPDATE"),
             hour: var("QUICKBOARD_DEMO_HOUR").and_then(|h| h.parse().ok()),
+            heavy: var("QUICKBOARD_DEMO").as_deref() == Some("heavy"),
+            dir: var("QUICKBOARD_DEMO_DIR").map(PathBuf::from),
+            cycle: var("QUICKBOARD_DEMO_CYCLE")
+                .map(|v| v.split(',').filter_map(|t| t.trim().parse().ok()).collect())
+                .unwrap_or_default(),
         }
     }
 }
@@ -151,6 +166,19 @@ impl Launch {
                     demo_dir: None,
                 })
             }
+            DataSource::Demo if self.demo_flags.dir.is_some() => {
+                let dir = self.demo_flags.dir.clone().unwrap_or_default();
+                let keys = MemoryKeys::holding(DataKey::from_bytes(DEMO_KEY));
+                let core = Core::open(Paths::new(dir), &keys).map_err(OpenFailure::Core)?;
+                let empty = core.list_items().map_err(OpenFailure::Setup)?.is_empty();
+                if empty && self.demo_seed {
+                    self.seed_demo(&core)?;
+                }
+                Ok(Opened {
+                    core: Arc::new(core),
+                    demo_dir: None,
+                })
+            }
             DataSource::Demo => {
                 let dir = tempfile::Builder::new()
                     .prefix("quickboard-demo-")
@@ -159,7 +187,7 @@ impl Launch {
                 let core = Core::open(Paths::new(dir.path().join("data")), &MemoryKeys::default())
                     .map_err(OpenFailure::Core)?;
                 if self.demo_seed {
-                    crate::demo::seed(&core).map_err(OpenFailure::Setup)?;
+                    self.seed_demo(&core)?;
                 }
                 Ok(Opened {
                     core: Arc::new(core),
@@ -169,3 +197,17 @@ impl Launch {
         }
     }
 }
+
+impl Launch {
+    fn seed_demo(&self, core: &Core) -> Result<(), OpenFailure> {
+        if self.demo_flags.heavy {
+            crate::demo::heavy::seed(core)
+        } else {
+            crate::demo::seed(core)
+        }
+        .map_err(OpenFailure::Setup)
+    }
+}
+
+/// The key of a demo folder kept between runs. Demo data only: never a real one.
+const DEMO_KEY: [u8; 32] = [0x51; 32];

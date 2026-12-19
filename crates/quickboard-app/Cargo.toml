@@ -19,6 +19,9 @@ path = "src/lib.rs"
 # (`identity::PRODUCTION`), the Rune updater, and the one-time cutover from the Tauri app.
 # Without it the build is the dogfood app (ADR 0003).
 production = []
+# Lets a release build take `--demo` and the `QUICKBOARD_DEMO*` knobs (debug builds always do),
+# to measure memory and CPU on demo data at release speed. Never in a shipped build.
+perf-demo = []
 
 # Every Rune line lives in this crate (ADR 0002). Rune is pinned to the exact rev M0b tested on the
 # Mac; every Rune crate used must share this URL and rev. Bump on purpose (spec #7).
