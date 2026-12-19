@@ -11,6 +11,53 @@ use quickboard_theme::motion::canonical::Canonical;
 use quickboard_theme::motion::{self as theme, site_by_id, Part};
 use rune::{Anim, Curve, Easing, Spring};
 
+/// A window of the app, for [`Cause`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win {
+    Main = 0,
+    Summon = 1,
+    Tray = 2,
+}
+
+/// Motion with a cause outside the window it shows in.
+///
+/// Rune animates a commit only when input in the same window caused it (or its `Tx` calls
+/// `animated()`). Everything else lands in one frame: the global hotkeys, the app's poll, task
+/// results, core's change events, and a change one window makes to state another window shows.
+/// `tx.animated()` in those handlers only reaches the window the handler runs in.
+///
+/// So whoever causes such a change asks here for the windows that show it, and each window's
+/// own poll takes its request and marks that window's next commit animated
+/// ([`crate::app`]'s window polls). The commit that rebuilds for the change runs that poll in
+/// the same frame, so it plays its transitions, layout springs and presence.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cause {
+    asked: [u64; 3],
+    taken: [u64; 3],
+}
+
+impl Cause {
+    /// The next commit in `win` animates.
+    pub fn ask(&mut self, win: Win) {
+        self.asked[win as usize] += 1;
+    }
+
+    /// The next commit in every window animates.
+    pub fn ask_all(&mut self) {
+        for a in &mut self.asked {
+            *a += 1;
+        }
+    }
+
+    /// Whether `win` was asked to animate since it last took a request (and take it).
+    pub fn take(&mut self, win: Win) -> bool {
+        let i = win as usize;
+        let asked = self.asked[i] != self.taken[i];
+        self.taken[i] = self.asked[i];
+        asked
+    }
+}
+
 /// Which presets the app animates with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionSet {
@@ -216,6 +263,18 @@ mod tests {
         let open = canon.part("SUM-06", 0);
         assert!((logical_duration(open.enter.curve) - 0.13).abs() < 1e-6);
         assert!((open.enter_spring().duration - 0.13).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_cause_is_taken_once_per_window() {
+        let mut c = Cause::default();
+        assert!(!c.take(Win::Tray));
+        c.ask(Win::Tray);
+        assert!(!c.take(Win::Main));
+        assert!(c.take(Win::Tray));
+        assert!(!c.take(Win::Tray));
+        c.ask_all();
+        assert!(c.take(Win::Main) && c.take(Win::Summon) && c.take(Win::Tray));
     }
 
     #[test]

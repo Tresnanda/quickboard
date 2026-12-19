@@ -385,6 +385,8 @@ impl AppState {
     /// TS panel's timers weren't cleared, so a second message could be cut short).
     pub fn summon_flash(&mut self, text: &str, tx: &mut Tx) {
         self.summon.set_flash(text);
+        // Copies and saves land from a task: the flash plays in the Summon window anyway.
+        self.cause.ask(crate::motion::Win::Summon);
         tx.request_poll();
         tx.wake_after(std::time::Duration::from_secs_f64(FLASH_SECONDS));
     }
@@ -417,6 +419,7 @@ impl AppState {
             }
             Some(until) if now >= until => {
                 self.summon.flash = None;
+                self.cause.ask(crate::motion::Win::Summon);
                 true
             }
             Some(_) => false,

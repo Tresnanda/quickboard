@@ -44,6 +44,114 @@ pub const LOOP_EXAMPLES: [(&str, &str); 4] = [
     ("Standup link", "meet.google.com/abc-defg"),
 ];
 
+/// A change shown a frame after the commit that made it: what that commit mounts at its from-pose
+/// (instantly, as typing and hotkey commits are) moves to rest on the poll's animated commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Later {
+    seen: Option<f64>,
+}
+
+impl Later {
+    /// True on the first poll in a later frame than the one that armed it.
+    fn ready(&mut self, now: f64, tx: &mut Tx) -> bool {
+        match self.seen {
+            None => {
+                self.seen = Some(now);
+                tx.wake_after(std::time::Duration::ZERO);
+                false
+            }
+            Some(t) if now > t => {
+                self.seen = None;
+                true
+            }
+            Some(_) => {
+                tx.wake_after(std::time::Duration::ZERO);
+                false
+            }
+        }
+    }
+}
+
+/// A squash-and-stretch played frame by frame (Rune's keyframe sequences scale uniformly).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Squash {
+    /// ONB-17: the preview card as the stamp lands.
+    Stamp,
+    /// ONB-24: the keycaps pressed by the real hotkey.
+    Keys,
+}
+
+/// Where a running squash stands: `(scale x, scale y, y)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SquashPose {
+    pub kind: Squash,
+    pub sx: f32,
+    pub sy: f32,
+    pub y: f32,
+    start: Option<f64>,
+}
+
+impl SquashPose {
+    fn new(kind: Squash) -> SquashPose {
+        SquashPose {
+            kind,
+            sx: 1.0,
+            sy: 1.0,
+            y: 0.0,
+            start: None,
+        }
+    }
+
+    /// Step to `now`; false once it has finished (at rest).
+    fn step(&mut self, now: f64) -> bool {
+        let start = *self.start.get_or_insert(now);
+        let t = (now - start) as f32;
+        let (sx, sy, y, done) = squash_at(self.kind, t);
+        (self.sx, self.sy, self.y) = (sx, sy, y);
+        !done
+    }
+}
+
+/// The squash keyframes at `t` seconds: `(sx, sy, y, finished)`.
+///
+/// - ONB-17: `scaleX [1, .98, 1.09, .98, 1]`, `scaleY [1, .98, .87, 1.04, 1]` at
+///   `[0, .18, .38, .62, 1]` of 0.55 s, each segment `easeInOut`.
+/// - ONB-24: `scaleY [1, .76, 1]`, `y [0, 5, 0]`, evenly over 0.42 s, each segment on the app's
+///   ease-out.
+pub fn squash_at(kind: Squash, t: f32) -> (f32, f32, f32, bool) {
+    use quickboard_theme::motion::easing::{EASE_IN_OUT, EMIL_OUT};
+    let (duration, times, xs, ys, dy, ease): (f32, &[f32], &[f32], &[f32], &[f32], _) = match kind {
+        Squash::Stamp => (
+            0.55,
+            &[0.0, 0.18, 0.38, 0.62, 1.0],
+            &[1.0, 0.98, 1.09, 0.98, 1.0],
+            &[1.0, 0.98, 0.87, 1.04, 1.0],
+            &[0.0; 5],
+            EASE_IN_OUT,
+        ),
+        Squash::Keys => (
+            0.42,
+            &[0.0, 0.5, 1.0],
+            &[1.0, 1.0, 1.0],
+            &[1.0, 0.76, 1.0],
+            &[0.0, 5.0, 0.0],
+            EMIL_OUT,
+        ),
+    };
+    let u = (t / duration).clamp(0.0, 1.0);
+    if u >= 1.0 {
+        return (1.0, 1.0, 0.0, true);
+    }
+    let i = times.windows(2).position(|w| u <= w[1]).unwrap_or(0);
+    let local = (u - times[i]) / (times[i + 1] - times[i]);
+    let quickboard_theme::motion::Easing::CubicBezier(a, b, c, d) = ease else {
+        unreachable!()
+    };
+    let k = rune::Easing::cubic(a as f32, b as f32, c as f32, d as f32).eval(local);
+    let lerp = |v: &[f32]| v[i] + (v[i + 1] - v[i]) * k;
+    (lerp(xs), lerp(ys), lerp(dy), false)
+}
+
 /// Where the LoopingCard's typing loop stands.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoopCard {
@@ -87,12 +195,49 @@ pub struct Onboarding {
     /// The focused Save field and the hovered control (ONB-12, ONB-14, ONB-30).
     pub focus: Option<&'static str>,
     pub hover: Option<String>,
-    /// Where the pointer is, for the orb field's parallax (ONB-03), as (−0.5…0.5) of the window.
-    pub pointer: (f32, f32),
     pub card: LoopCard,
     /// The beat's elements have mounted: from-poses switch to rest a frame later (the logo flip).
     pub entered: u64,
     enter_due: Option<f64>,
+    /// Leaving (Skip, "Open quickboard"): the overlay blurs, grows and fades out until then
+    /// (ONB-01), drawn though `onboarding_visible` is already false.
+    leave_until: Option<f64>,
+    /// The real Summon or Tray showed and the beat's reaction has mounted at its from-pose:
+    /// it moves to rest on the next poll (the hotkey's commit lands at once).
+    pub reacted: bool,
+    react: Later,
+    /// The Save beat's preview shows (ONB-15): follows "a field has text" a frame later, so
+    /// the flip-up plays though typing commits land at once.
+    pub preview_shown: bool,
+    preview: Later,
+    /// The focused field as drawn (ONB-14): follows `focus` a frame later, for the same reason.
+    pub focus_shown: Option<&'static str>,
+    focus_later: Later,
+    /// A squash playing frame by frame (ONB-17, ONB-24).
+    pub squash: Option<SquashPose>,
+    /// The orb field's parallax offset (ONB-03), moved by the pointer without a commit.
+    pub parallax: rune::Live<[f32; 2]>,
+    /// The OnboardCard's tilt and sheen (ONB-16), likewise.
+    pub tilt: CardTilt,
+}
+
+/// The OnboardCard's pointer-follow values (ONB-16): rotations in radians, the sheen's centre in
+/// the card's points. Only one card shows at a time.
+#[derive(Clone, Debug)]
+pub struct CardTilt {
+    pub rx: rune::Live<f32>,
+    pub ry: rune::Live<f32>,
+    pub sheen: rune::Live<[f32; 2]>,
+}
+
+impl Default for CardTilt {
+    fn default() -> Self {
+        CardTilt {
+            rx: rune::Live::new(0.0),
+            ry: rune::Live::new(0.0),
+            sheen: rune::Live::new(view::SHEEN_REST),
+        }
+    }
 }
 
 impl Default for Onboarding {
@@ -115,27 +260,36 @@ impl Default for Onboarding {
             ax_due: None,
             focus: None,
             hover: None,
-            pointer: (0.0, 0.0),
             card: LoopCard::default(),
             entered: u64::MAX,
             enter_due: None,
+            leave_until: None,
+            reacted: false,
+            react: Later::default(),
+            preview_shown: false,
+            preview: Later::default(),
+            focus_shown: None,
+            focus_later: Later::default(),
+            squash: None,
+            parallax: rune::Live::new([0.0, 0.0]),
+            tilt: CardTilt::default(),
         }
     }
 }
 
 impl Onboarding {
-    /// The real Summon panel showed (`summon:open`).
-    pub fn saw_summon(&mut self) {
-        if self.beat == beat::SUMMON {
-            self.summoned = true;
-        }
+    /// The real Summon panel showed (`summon:open`). True when the beat reacts.
+    pub fn saw_summon(&mut self) -> bool {
+        let reacts = self.beat == beat::SUMMON && !self.summoned;
+        self.summoned |= reacts;
+        reacts
     }
 
-    /// The real Tray showed (`tray:open`).
-    pub fn saw_tray(&mut self) {
-        if self.beat == beat::TRAY {
-            self.tray_shown = true;
-        }
+    /// The real Tray showed (`tray:open`). True when the beat reacts.
+    pub fn saw_tray(&mut self) -> bool {
+        let reacts = self.beat == beat::TRAY && !self.tray_shown;
+        self.tray_shown |= reacts;
+        reacts
     }
 
     /// The examples the LoopingCard types: the saved Item first, if it has a name.
@@ -162,6 +316,11 @@ impl Onboarding {
         self.advance_at = None;
         self.summoned = false;
         self.tray_shown = false;
+        self.reacted = false;
+        self.react = Later::default();
+        self.preview_shown = false;
+        self.preview = Later::default();
+        self.squash = None;
         self.hover = None;
         self.focus = None;
         if beat == self::beat::SAVE {
@@ -214,6 +373,11 @@ pub fn primary_key(beat: usize, summoned: bool) -> &'static str {
 }
 
 impl AppState {
+    /// Whether onboarding is drawn: running, or playing its exit (ONB-01).
+    pub fn onboarding_drawn(&self) -> bool {
+        self.onboarding_visible() || self.onboarding.leave_until.is_some()
+    }
+
     /// Whether onboarding covers the main window now.
     pub fn onboarding_visible(&self) -> bool {
         self.boot == Boot::Ready
@@ -242,6 +406,17 @@ impl AppState {
             return;
         }
         self.onboarding.enter_beat(next, tx.clock(), true);
+        if next == beat::FINISH {
+            // ONB-37: the Finish volley, timed from the beat's mount (after the old beat's exit).
+            let reduced = self.motion().reduce;
+            for ((x, y), at) in [(0.5, 0.42), (0.3, 0.5), (0.7, 0.5)]
+                .into_iter()
+                .zip(timers::ONB_FINISH_CONFETTI)
+            {
+                self.confetti
+                    .fire_at_fraction(x, y, BEAT_EXIT + at, reduced, tx);
+            }
+        }
         if next == beat::SETUP && self.launch_at_login.is_none() {
             self.read_launch_at_login();
         }
@@ -250,7 +425,11 @@ impl AppState {
     }
 
     /// Skip, and the end of "Open quickboard": set `onboarded` in core and leave.
-    pub fn onboarding_finish(&mut self) {
+    pub fn onboarding_finish(&mut self, now: f64) {
+        if self.onboarding_visible() {
+            let exit = self.motion().part("ONB-01", 0).exit_duration();
+            self.onboarding.leave_until = Some(now + f64::from(exit));
+        }
         self.onboarding.dismissed = true;
         self.onboarding.replaying = false;
         self.onboarding.finish_at = None;
@@ -277,6 +456,9 @@ impl AppState {
         let due = tx.clock() + timers::ONB_OPEN_EXIT;
         self.onboarding.finish_at = Some(due);
         tx.wake_at(due);
+        // ONB-41: one burst under the button, then the overlay leaves.
+        let reduced = self.motion().reduce;
+        self.confetti.fire_at_fraction(0.5, 0.72, 0.0, reduced, tx);
     }
 
     /// "Save it", or Return in either field: needs a value. Core saves the Item; the stamp
@@ -289,6 +471,8 @@ impl AppState {
         }
         let label = first_label(&o.name.text, &value);
         self.onboarding.stamping = true;
+        self.onboarding.squash = Some(SquashPose::new(Squash::Stamp));
+        tx.request_poll();
         self.onboarding.saved = Some((label.clone(), value.clone()));
         let due = tx.clock() + timers::ONB_SAVE_ADVANCE;
         self.onboarding.advance_at = Some(due);
@@ -324,6 +508,24 @@ impl AppState {
     /// Onboarding's timers: the Save beat's advance, "Open quickboard", the Accessibility poll,
     /// the LoopingCard, and the frame after a beat mounts. True when something changed.
     pub fn onboarding_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let changed = self.onboarding_steps(now, tx);
+        if changed {
+            // Every step here comes from a timer, a hotkey or a typed character, none of them
+            // input Rune animates: the beat changes, the logo flip, the reactions, the
+            // LoopingCard, the Accessibility badge and the exit all need the motion asked for.
+            tx.animated();
+        }
+        changed
+    }
+
+    fn onboarding_steps(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if let Some(until) = self.onboarding.leave_until {
+            if now >= until {
+                self.onboarding.leave_until = None;
+                return true;
+            }
+            tx.wake_at(until);
+        }
         if !self.onboarding_visible() {
             return false;
         }
@@ -353,7 +555,7 @@ impl AppState {
         }
         if let Some(due) = self.onboarding.finish_at {
             if now >= due {
-                self.onboarding_finish();
+                self.onboarding_finish(now);
                 return true;
             }
             tx.wake_at(due);
@@ -373,6 +575,41 @@ impl AppState {
         }
         if self.onboarding.beat == beat::FINISH {
             changed |= self.loop_step(now, tx);
+        }
+        changed |= self.onboarding_reveals(now, tx);
+        changed
+    }
+
+    /// The frame-late reveals and the frame-by-frame squash.
+    fn onboarding_reveals(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let o = &mut self.onboarding;
+        let mut changed = false;
+        let hit = (o.beat == beat::SUMMON && o.summoned) || (o.beat == beat::TRAY && o.tray_shown);
+        if hit && !o.reacted {
+            if o.squash.is_none() && !self.board.settings.reduce_motion {
+                o.squash = Some(SquashPose::new(Squash::Keys));
+            }
+            if o.react.ready(now, tx) {
+                o.reacted = true;
+                changed = true;
+            }
+        }
+        let has = o.beat == beat::SAVE
+            && (!o.name.text.trim().is_empty() || !o.value.text.trim().is_empty());
+        if has != o.preview_shown && !o.stamping && o.preview.ready(now, tx) {
+            o.preview_shown = has;
+            changed = true;
+        }
+        if o.focus != o.focus_shown && o.focus_later.ready(now, tx) {
+            o.focus_shown = o.focus;
+            changed = true;
+        }
+        if let Some(sq) = &mut o.squash {
+            if !sq.step(now) {
+                o.squash = None;
+            }
+            tx.wake_after(std::time::Duration::ZERO);
+            changed = true;
         }
         changed
     }

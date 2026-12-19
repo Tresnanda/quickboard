@@ -260,6 +260,12 @@ pub struct AppState {
     /// The Tauri cutover started this run, and what it did once it finished.
     pub cutover_started: bool,
     pub cutover: Option<crate::cutover::Outcome>,
+    /// Windows asked to animate a commit no input in them caused ([`crate::motion::Cause`]).
+    pub cause: crate::motion::Cause,
+    /// The pointer in the main window, in window points: where a click-fired burst starts.
+    pub pointer: (f32, f32),
+    /// Confetti over the main window (GLB-06).
+    pub confetti: crate::ui::confetti::Confetti,
 }
 
 impl AppState {
@@ -299,6 +305,9 @@ impl AppState {
             update_checked_at_launch: false,
             cutover_started: false,
             cutover: None,
+            cause: crate::motion::Cause::default(),
+            confetti: crate::ui::confetti::Confetti::default(),
+            pointer: (0.0, 0.0),
         }
     }
 
@@ -376,7 +385,10 @@ impl AppState {
             None => self.panels.summon.open(),
         }
         self.summon_open = true;
-        self.onboarding.saw_summon();
+        if self.onboarding.saw_summon() {
+            // Onboarding's beat reacts in the main window, which no input there caused.
+            self.cause.ask(crate::motion::Win::Main);
+        }
     }
 
     pub fn hide_summon(&mut self) {
@@ -405,7 +417,9 @@ impl AppState {
             None => self.panels.tray.open(),
         }
         self.tray_open = true;
-        self.onboarding.saw_tray();
+        if self.onboarding.saw_tray() {
+            self.cause.ask(crate::motion::Win::Main);
+        }
     }
 
     /// Show the Tray beside Summon without taking focus from it, as the Tauri app's `show_tray`
@@ -417,7 +431,9 @@ impl AppState {
         self.panels.tray.place(display, placement);
         self.panels.tray.show();
         self.tray_open = true;
-        self.onboarding.saw_tray();
+        if self.onboarding.saw_tray() {
+            self.cause.ask(crate::motion::Win::Main);
+        }
     }
 
     pub fn hide_tray(&mut self) {

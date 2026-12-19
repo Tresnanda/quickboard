@@ -335,47 +335,51 @@ impl AppState {
         let handle = self.handle.clone();
         let _ = rune::task::spawn("quickboard-import-preview", move || {
             let preview = core.preview_backup(&path);
-            handle.update(move |s, tx| match preview {
-                Err(e) => {
-                    let msg = if e.is_empty() {
-                        copy::READ_FAILED.into()
-                    } else {
-                        e
-                    };
-                    s.toast(msg, None, Tone::Rose, tx);
-                }
-                Ok(p) if p.importable == 0 => {
-                    let msg = if p.skipped > 0 {
-                        format!(
-                            "Nothing to import \u{2014} {} {}",
-                            p.skipped,
-                            if p.skipped == 1 {
-                                "entry is a file or confidential item"
-                            } else {
-                                "entries are files or confidential items"
-                            }
-                        )
-                    } else {
-                        copy::NO_TEXT_ITEMS.into()
-                    };
-                    s.toast(msg, None, Tone::Rose, tx);
-                }
-                Ok(p) => {
-                    let mut message = format!("Import {}?", text_items(p.importable));
-                    if p.skipped > 0 {
-                        message.push_str(&format!(
-                            " {} {} will be skipped (files and confidential items).",
-                            p.skipped,
-                            if p.skipped == 1 { "entry" } else { "entries" }
-                        ));
+            handle.update(move |s, tx| {
+                // The Import confirm opens from this task: on its spring (SHT-42).
+                tx.animated();
+                match preview {
+                    Err(e) => {
+                        let msg = if e.is_empty() {
+                            copy::READ_FAILED.into()
+                        } else {
+                            e
+                        };
+                        s.toast(msg, None, Tone::Rose, tx);
                     }
-                    s.ask(Confirm {
-                        title: "Import backup?".into(),
-                        message,
-                        confirm_label: "Import".into(),
-                        danger: false,
-                        action: ConfirmAction::Import(path),
-                    });
+                    Ok(p) if p.importable == 0 => {
+                        let msg = if p.skipped > 0 {
+                            format!(
+                                "Nothing to import \u{2014} {} {}",
+                                p.skipped,
+                                if p.skipped == 1 {
+                                    "entry is a file or confidential item"
+                                } else {
+                                    "entries are files or confidential items"
+                                }
+                            )
+                        } else {
+                            copy::NO_TEXT_ITEMS.into()
+                        };
+                        s.toast(msg, None, Tone::Rose, tx);
+                    }
+                    Ok(p) => {
+                        let mut message = format!("Import {}?", text_items(p.importable));
+                        if p.skipped > 0 {
+                            message.push_str(&format!(
+                                " {} {} will be skipped (files and confidential items).",
+                                p.skipped,
+                                if p.skipped == 1 { "entry" } else { "entries" }
+                            ));
+                        }
+                        s.ask(Confirm {
+                            title: "Import backup?".into(),
+                            message,
+                            confirm_label: "Import".into(),
+                            danger: false,
+                            action: ConfirmAction::Import(path),
+                        });
+                    }
                 }
             });
         });
