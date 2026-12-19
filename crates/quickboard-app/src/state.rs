@@ -408,6 +408,18 @@ impl AppState {
         self.onboarding.saw_tray();
     }
 
+    /// Show the Tray beside Summon without taking focus from it, as the Tauri app's `show_tray`
+    /// did (`show` + `order_front`): Summon keeps its keys, so its blur handler doesn't hide it
+    /// and its "Added to tray" footer stays in view (SUM-38).
+    pub fn show_tray_behind_summon(&mut self) {
+        self.tray_will_show();
+        let (display, placement) = crate::placement::tray();
+        self.panels.tray.place(display, placement);
+        self.panels.tray.show();
+        self.tray_open = true;
+        self.onboarding.saw_tray();
+    }
+
     pub fn hide_tray(&mut self) {
         self.panels.tray.hide();
         self.tray_open = false;

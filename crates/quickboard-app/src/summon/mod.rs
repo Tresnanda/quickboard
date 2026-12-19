@@ -699,7 +699,7 @@ impl AppState {
             }
         });
         if !self.tray_open {
-            self.show_tray(None);
+            self.show_tray_behind_summon();
         }
         self.summon_flash(copy::ADDED_TO_TRAY, tx);
     }
