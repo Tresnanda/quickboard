@@ -176,3 +176,35 @@ fn modal_sites_collapse_to_one_canonical_modal() {
         );
     }
 }
+
+#[test]
+fn the_motion_pass_keeps_v025_curves_where_one_preset_flattened_them() {
+    // Onboarding's choreography keeps its 0.45–0.52 s ease-outs (FADE's 0.24 s read as "barely
+    // animated" on the Mac), the hero springs keep their bounce, and pointer-follow effects keep
+    // their own springs.
+    for (id, part) in [
+        ("ONB-01", 0),
+        ("ONB-09", 1),
+        ("ONB-10", 0),
+        ("ONB-11", 0),
+        ("ONB-13", 0),
+        ("ONB-26", 0),
+        ("BRD-07", 0),
+        ("BRD-40", 0),
+        ("BRD-42", 0),
+    ] {
+        let p = &sites::site_by_id(id).unwrap().parts[part];
+        assert!(
+            p.canonical.keeps_site_curve,
+            "{id}.{part}: {}",
+            p.canonical.name
+        );
+    }
+    for id in ["ONB-10", "ONB-11"] {
+        let p = &sites::site_by_id(id).unwrap().parts[0];
+        let Curve::Tween(t) = p.preset.curve else {
+            panic!("{id} is a tween")
+        };
+        assert!(t.duration >= 0.5, "{id}: {}", t.duration);
+    }
+}

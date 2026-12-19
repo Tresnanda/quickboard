@@ -531,7 +531,7 @@ pub(super) static SITES: &[Site] = &[
             "tile, heading, text, CTA: opacity 0→1, y 10→0 at 50/140/230/320 ms",
             &x::T_420_EMIL,
             rm::MAIN,
-            &c::FADE,
+            &c::STORY,
         )
         .stagger(Stagger::new(0.05, 0.09))],
     ),
@@ -608,7 +608,7 @@ pub(super) static SITES: &[Site] = &[
             "hover y 0→−4, press scale .985",
             &x::SPRING_350_25,
             rm::OS_SKIP_APP_SNAP,
-            &c::PRESS,
+            &c::LIFT,
         )],
     ),
     site(
@@ -618,7 +618,7 @@ pub(super) static SITES: &[Site] = &[
             "shadow card → card-hover (.qb-card-hover)",
             &x::T_280_EMIL,
             rm::MAIN_CSS,
-            &c::HOVER,
+            &c::LIFT,
         )],
     ),
     site(
@@ -689,7 +689,7 @@ pub(super) static SITES: &[Site] = &[
             "star scale [1, 1.4, 1], rotate [0, −14°, 0]; colour swaps instantly",
             &x::STAR_POP,
             rm::OS_SKIP_APP_INSTANT,
-            &c::POP,
+            &c::BURST,
         )],
     ),
     site(
@@ -742,7 +742,7 @@ pub(super) static SITES: &[Site] = &[
             "tile-tint bg fades out while the row rises 9 pt and fades in (.qb-mint-row)",
             &x::MINT_ROW,
             rm::OS_SKIP_APP_INSTANT,
-            &c::FADE,
+            &c::BURST,
         )],
     ),
     site(
@@ -815,19 +815,19 @@ pub(super) static SITES: &[Site] = &[
                 "hover y −4 (0.3 s easeOut tween)",
                 &x::FRAMER_HOVER_Y,
                 rm::OS_SKIP_APP_SNAP,
-                &c::PRESS,
+                &c::LIFT,
             ),
             p(
                 "press scale .985 on the recoil curve",
                 &x::RECOIL,
                 rm::OS_SKIP_APP_SNAP,
-                &c::PRESS,
+                &c::RECOIL,
             ),
             p(
                 "hover shadow (.qb-card-hover)",
                 &x::T_280_EMIL,
                 rm::MAIN_CSS,
-                &c::HOVER,
+                &c::LIFT,
             ),
         ],
     ),
