@@ -174,7 +174,15 @@ impl Fakes {
 pub fn runtime(data: DataSource, fakes: &Fakes) -> Runtime<AppState> {
     let mut launch = Launch::new(DOGFOOD, data, fakes.platform());
     launch.menu_bar = false;
+    pin_accessibility(&mut launch);
     app::build(launch).headless_runtime(app::BOARD_SIZE, Env::new(false, 1.0))
+}
+
+/// Accessibility reads as granted, whatever the host says. On macOS the test process isn't
+/// trusted, so the board's banner would float over the top of the card and take clicks meant for
+/// what's scrolled under it; elsewhere the platform already says granted.
+fn pin_accessibility(launch: &mut Launch) {
+    launch.demo_flags.ax_granted = Some(true);
 }
 
 /// Step frames (real time passes: core and the paste timer run on real threads) until `done`.
@@ -245,6 +253,7 @@ pub fn first_run(fakes: &Fakes) -> Runtime<AppState> {
     let mut launch = Launch::new(DOGFOOD, DataSource::Demo, fakes.platform());
     launch.menu_bar = false;
     launch.demo_seed = false;
+    pin_accessibility(&mut launch);
     let mut rt = app::build(launch).headless_runtime(app::BOARD_SIZE, Env::new(false, 1.0));
     wait_for(&mut rt, "core to open", |s| s.boot == Boot::Ready);
     settle(&mut rt);
