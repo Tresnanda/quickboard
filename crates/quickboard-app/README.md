@@ -18,6 +18,8 @@ cargo run -p quickboard-app -- --demo             # debug builds: throwaway demo
 cargo run -p quickboard-app -- --import-from DIR  # copy a Quickboard data folder + its key into dogfood
 cargo run -p quickboard-app -- --first-run        # debug builds: empty demo data, so onboarding shows
 cargo run -p quickboard-app -- --demo --scene settings  # open straight onto Settings
+QUICKBOARD_DEMO=heavy cargo run -p quickboard-app --release --features perf-demo -- --demo
+                                                  # a board-sized dataset, at release speed
 ```
 
 The binary is `quickboard` (`rune bundle` names `CFBundleExecutable` after it).
@@ -35,8 +37,12 @@ the Tauri app (`cutover`), and login launches with `--hidden` through the bundle
 (`login`, `bundle/macos/`). Don't run it on a Mac with the installed app running: it's the same
 app. Releases: `scripts/release-rune.sh`, `docs/RELEASING.md`, `docs/m7-cutover.md`.
 
-`--hidden` (both identities) starts in the menu bar with no board and, on macOS, no Dock icon;
-⌘Q hides the board and the Dock icon, the menu's Quit quits (the Tauri app's behaviour).
+`--hidden` (both identities) starts in the menu bar with no board window at all until it's
+opened (`App::windowless`) and, on macOS, no Dock icon; ⌘Q hides the board and the Dock icon,
+the menu's Quit quits (the Tauri app's behaviour).
+
+Memory and the hidden launch: `docs/perf/memory-and-hidden-launch.md` (the `perf-demo` feature,
+`QUICKBOARD_DEMO=heavy`, `QUICKBOARD_DEMO_DIR`, `QUICKBOARD_DEMO_CYCLE`, the numbers).
 
 ## Headless (agents, CI)
 
@@ -79,6 +85,7 @@ pictures are all decoded. The board's parity tooling lives in `docs/parity/m5-bo
 | `style` | theme tokens → Rune (colours, text styles, shadows, Hugeicons) |
 | `placement` | where Summon (a third of the free height down, pointer's display) and the Tray show |
 | `thumbs` | 36 pt image thumbnails for Summon rows, decoded off the UI thread |
+| `images` | `ImageQueue`: every thumbnail, cover and photo reads and decodes one at a time, then the freed memory goes back to the system |
 | `core_link` | opens core on a Rune task; core events → `task::serve` → `AppHandle::update` |
 | `board` | the main window (M5): sidebar, board, rows, folders, detail, New/Edit sheet, environment modal, folder and profile editors, cropper, confirm, ⌘K palette, banners and notices; `board::actions` runs every write through core. Parity: `docs/parity/m5-board.md` |
 | `ui` | the one set of primitives every screen uses: `Fx` (motion), buttons (and Settings' row buttons), text fields, the combobox list, the 44 × 24 switch (each screen's look), pickers and Settings' segmented control, the select, modal and confirm dialog, the board's dropdown and the Tray's menus, click-away, the ink notice with Undo, the toast stack, tooltip, the favourite star |
@@ -87,7 +94,7 @@ pictures are all decoded. The board's parity tooling lives in `docs/parity/m5-bo
 | `paste` | waits for the previous app on Rune's timer thread, then sends ⌘V |
 | `platform` | `RunePasteboard` (all OSes), `macos` (paste host, Touch ID), `stub` (other OSes) |
 | `keys` | DEK `KeyProvider` over `rune::credentials` (base64 text, like the Tauri app) |
-| `identity`, `import`, `demo`, `launch` | dogfood and production identities (`identity::BUILD`), `--import-from`, demo data, run config |
+| `identity`, `import`, `demo`, `launch` | dogfood and production identities (`identity::BUILD`), `--import-from`, demo data (`demo::heavy`: the board-sized dataset), run config |
 | `login` | Open at Login through `rune::login_item`; production registers `bundle/macos/tech.treshnanda.quickboard.login.plist` (`--hidden`) |
 | `updater`, `update_flow` | the Rune updater (`rune-update`, `quickboard-update.json`, Ed25519 key in `bundle/rune-update.pub`) and its banner / Settings / launch-check glue |
 | `cutover` | production's one-time move off the Tauri app: its LaunchAgent → our login item, WebKit leftovers swept, core's `tauri_cutover` flag |
