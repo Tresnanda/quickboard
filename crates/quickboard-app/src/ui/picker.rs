@@ -138,6 +138,8 @@ pub fn segment(
                 .radius(p::SEGMENT_RADIUS)
                 .fill(color(c::INK))
                 .matched(pill_id.to_owned())
+                // Behind the label while it slides, not lifted over the window.
+                .matched_in_place()
                 .matched_motion(slide.enter_spring()),
         );
     } else {

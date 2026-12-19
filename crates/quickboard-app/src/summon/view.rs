@@ -325,6 +325,8 @@ fn chip(key: &str, label: &str, active: bool, s: &AppState, motion: Motion, redu
                 s.summon.generation,
                 s.summon.scope_env.as_deref().unwrap_or("root")
             ))
+            // Behind the chip's label while it glides, not lifted over the window.
+            .matched_in_place()
             .matched_motion(pill_motion.enter_spring())
     } else {
         pill.fill(color(overlay::CHIP))
@@ -453,6 +455,9 @@ fn selection(s: &AppState, motion: Motion) -> El {
         .radius(radius::SELECTION)
         .fill(color(c::ELEV))
         .matched(format!("sel-bg-{}", s.summon.generation))
+        // In the row's paint order while it glides: lifted over the window, the card covered
+        // the new row's title and subtitle until its spring settled (~0.3 s, seen on the Mac).
+        .matched_in_place()
         .matched_motion(glide.enter_spring())
         .animated_changes();
     with_shadow(card, shadow::SUMMON_SELECTION)

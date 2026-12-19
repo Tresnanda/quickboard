@@ -336,6 +336,8 @@ fn nav_row(
                 .radius(sb::ROW_RADIUS)
                 .fill(color(ink::NAV_PILL))
                 .matched(pill.to_owned())
+                // Behind the label while it slides, not lifted over the window.
+                .matched_in_place()
                 .matched_motion(slide.enter_spring()),
         );
     } else {

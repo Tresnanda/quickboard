@@ -621,3 +621,43 @@ fn reduced_motion_lands_the_selection_at_once() {
         );
     });
 }
+
+#[test]
+fn the_gliding_selection_stays_under_the_rows_text() {
+    // On the Mac the white card covered the row it glided to (and from) until its spring settled,
+    // hiding that row's title for ~0.3 s: matched flights draw above the whole window unless
+    // kept in place. It must stay in the rows' paint order, as at rest.
+    let fakes = Fakes::new(true);
+    let mut rt = open_summon(&fakes);
+    key(&mut rt, Key::Down);
+    run_frames(&mut rt, 60);
+    let second = selected_row(&mut rt).expect("a row is selected");
+    let row = in_summon(&mut rt, |w| live(w, &second).expect("the row").rect);
+
+    // ↑: the card flies from the second row back to the first. Mid-flight, nothing may be drawn
+    // over the second row's area (its text sits on it).
+    in_summon(&mut rt, |w| {
+        w.key(KeyEvent {
+            key: Key::Up,
+            mods: Mods::default(),
+        });
+        for _ in 0..3 {
+            w.frame(DT);
+        }
+    });
+    assert_ne!(selected_row(&mut rt).as_deref(), Some(second.as_str()));
+    let over = in_summon(&mut rt, |w| w.drawn_above(&second));
+    let covering: Vec<_> = over
+        .iter()
+        .filter(|o| {
+            let [x, y, w, h] = o.rect;
+            let ix = (x + w).min(row[0] + row[2]) - x.max(row[0]);
+            let iy = (y + h).min(row[1] + row[3]) - y.max(row[1]);
+            ix > 0.0 && iy > 0.0 && ix * iy > 0.25 * row[2] * row[3]
+        })
+        .collect();
+    assert!(
+        covering.is_empty(),
+        "drawn over the row the card left: {covering:?}"
+    );
+}
