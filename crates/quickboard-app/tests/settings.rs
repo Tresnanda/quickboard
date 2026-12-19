@@ -349,8 +349,12 @@ fn counts_use_tabular_figures() {
             (t.len() == 1 && t.chars().all(|c| c.is_ascii_digit())).then_some((t, e.rect[2]))
         })
         .collect();
-    let distinct: std::collections::HashSet<&str> = digits.iter().map(|(t, _)| t.as_str()).collect();
-    assert!(distinct.len() >= 2, "the demo's stats show two different digits: {digits:?}");
+    let distinct: std::collections::HashSet<&str> =
+        digits.iter().map(|(t, _)| t.as_str()).collect();
+    assert!(
+        distinct.len() >= 2,
+        "the demo's stats show two different digits: {digits:?}"
+    );
     let w = digits[0].1;
     assert!(
         digits.iter().all(|(_, dw)| (dw - w).abs() < 0.01),
