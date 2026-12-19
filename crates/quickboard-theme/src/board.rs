@@ -550,6 +550,22 @@ pub mod banner {
     pub const EXIT_SCALE: f32 = 0.97;
     /// Accessibility is polled this often until granted.
     pub const AX_POLL_SECONDS: f64 = 2.5;
+    /// A one-line banner's height: `py-1.5` around the 30 pt "Open Settings" pill, plus the
+    /// 1 pt border (brd-02 measures 44).
+    pub const LINE_H: f32 = 44.0;
+    /// The banners' corner: half of [`LINE_H`], so one line is the reference's pill and a
+    /// banner whose text wraps is a rounded card, not a capsule.
+    pub const RADIUS: f32 = LINE_H / 2.0;
+    /// The notice bands (M5 polish): the top band holds the banners and the Tray nudge, the
+    /// bottom band the upgrade notices. Both sit in the board card's flow, so the board's content
+    /// shrinks to make room and nothing covers it. Notices stack `STACK_GAP` apart.
+    pub const STACK_GAP: f32 = 8.0;
+    /// The banner text's average advance (12.5 pt medium): brd-02 measures 6.1 pt a
+    /// character; the margin keeps a one-line guess from cutting the last word onto its own line.
+    pub const CHAR_W: f32 = 6.3;
+    /// Everything in the Accessibility banner but its text: padding, the Zap glyph (14), three
+    /// gaps, the "Open Settings" pill (108), the dismiss button and the border.
+    pub const AX_CHROME_W: f32 = PAD_LEFT + 14.0 + 3.0 * GAP + 108.0 + DISMISS + PAD_RIGHT + 2.0;
 }
 
 /// The image cropper (`ImageCropper.tsx`).
@@ -845,6 +861,13 @@ mod tests {
             crate::window::MAIN.width.min(header::WIDE_FROM),
             crate::window::MAIN.width
         );
+    }
+
+    #[test]
+    fn a_one_line_banner_is_a_pill() {
+        assert_eq!(banner::LINE_H, 2.0 * banner::RADIUS);
+        const { assert!(banner::STACK_GAP >= banner::NOTICE_GAP) };
+        assert_eq!(banner::AX_CHROME_W, 202.0);
     }
 
     #[test]

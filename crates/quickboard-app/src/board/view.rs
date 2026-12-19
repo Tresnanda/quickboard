@@ -51,8 +51,19 @@ pub fn board_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root
 }
 
-/// The canvas with its two floating cards.
+/// The canvas with its two floating cards. The board card stacks the top notice band, the page
+/// and the bottom notice band ([`notices`]): the page takes what the bands leave.
 fn shell(s: &AppState, fx: Fx, window: (f32, f32), main: El) -> El {
+    let page = notices::reflow(
+        col()
+            .key("board-page")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(main),
+        fx,
+    );
     let board = col()
         .key("board-card")
         .grow(1.0)
@@ -65,8 +76,9 @@ fn shell(s: &AppState, fx: Fx, window: (f32, f32), main: El) -> El {
         .border_layout()
         .border(1.0, color(c::BORDER))
         .clip_rounded(radius::SHELL)
-        .child(main)
-        .children(notices::board_notices(s, fx, window));
+        .child(notices::top_band(s, fx, window))
+        .child(page)
+        .child(notices::bottom_band(s, fx));
     row()
         .key("shell")
         .w_full()

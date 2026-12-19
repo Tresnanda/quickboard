@@ -42,8 +42,10 @@ impl AppState {
     }
 }
 
-/// The pill, when it shows. `window_w` hides Review in narrow windows, as the TS did.
-pub fn nudge(s: &AppState, motion: Motion, window_w: f32) -> Option<El> {
+/// The pill, when it shows. `band_w` is the width of the board's notice band: Review hides when
+/// the pill wouldn't fit on one line with it (the TS hid it in narrow windows), and the words wrap
+/// rather than cut off.
+pub fn nudge(s: &AppState, motion: Motion, band_w: f32) -> Option<El> {
     if !s.tray_nudge_shows() {
         return None;
     }
@@ -106,14 +108,22 @@ pub fn nudge(s: &AppState, motion: Motion, window_w: f32) -> Option<El> {
                         .transition_motion(pop.enter, Anim::INSTANT),
                 )
                 .child(
-                    text(format!("{words} waiting in your tray"))
-                        .font(font(tt::NUDGE))
-                        .color(color(c::INK))
-                        .truncate()
-                        .shrink(),
+                    text(crate::board::notices::balance(
+                        &format!("{words} waiting in your tray"),
+                        band_w,
+                        if band_w >= t::REVIEW_MIN_BAND {
+                            t::CHROME_W + t::REVIEW_W
+                        } else {
+                            t::CHROME_W
+                        },
+                    ))
+                    .font(font(tt::NUDGE))
+                    .color(color(c::INK))
+                    .wrap()
+                    .shrink(),
                 ),
         );
-    if window_w >= t::REVIEW_MIN_WINDOW {
+    if band_w >= t::REVIEW_MIN_BAND {
         pill = pill.child(
             row()
                 .key("nudge-review")

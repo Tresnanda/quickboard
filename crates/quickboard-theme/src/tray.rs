@@ -299,6 +299,24 @@ pub mod nudge {
     pub const TEXT_GAP: f32 = 8.0;
     /// "Review": `rounded-[9px] px-2.5 py-1.5`, hidden under 560 pt.
     pub const REVIEW_MIN_WINDOW: f32 = 560.0;
+    /// In the Rune board the nudge lives in the card's notice band, not the window: "Review"
+    /// shows when the band is at least this wide (the whole pill fits on one line; the
+    /// header's Tray button does the same job when it doesn't).
+    pub const REVIEW_MIN_BAND: f32 = 480.0;
+    /// Everything in the pill but its words, without Review: padding, the glyph (14), the count
+    /// (16), the gaps, "Add to board" (118), the dismiss button and the border. Review adds
+    /// `REVIEW_W`. The board balances the words onto two lines when they don't fit.
+    pub const CHROME_W: f32 = PAD_LEFT
+        + 14.0
+        + 2.0 * TEXT_GAP
+        + 16.0
+        + 4.0
+        + 2.0 * GAP
+        + 118.0
+        + DISMISS
+        + PAD_RIGHT
+        + 2.0;
+    pub const REVIEW_W: f32 = 66.0;
     /// "Add to board": `rounded-[10px] px-3 py-1.5`; dismiss 28 pt.
     pub const ADD_RADIUS: f32 = 10.0;
     pub const ADD_PAD_X: f32 = 12.0;
@@ -482,6 +500,14 @@ mod tests {
         // Footer: 8 + (6 + 17.25 + 6) + 8 = 45.25 pt plus its 1 pt border.
         let footer = 2.0 * FOOTER_PAD_Y + 2.0 * FOOTER_BUTTON_PAD_Y + text::FOOTER.line_height;
         assert!((footer - 45.25).abs() < 1e-3, "{footer}");
+    }
+
+    #[test]
+    fn the_nudge_fits_its_band_with_review() {
+        // brd-12's pill is 444 pt with "2 things waiting in your tray": chrome, Review and the
+        // words (27 characters) fit the band from which Review shows.
+        assert_eq!(nudge::CHROME_W, 232.0);
+        const { assert!(nudge::CHROME_W + nudge::REVIEW_W + 27.0 * 6.3 <= nudge::REVIEW_MIN_BAND) };
     }
 
     #[test]
