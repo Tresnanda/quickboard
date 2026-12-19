@@ -375,7 +375,7 @@ fn count_badge(owner: &str, n: usize, fx: Fx) -> El {
         .child(
             text(n.to_string())
                 .key(format!("{owner}-count-{n}"))
-                .font(font(tx::BADGE).features("tnum"))
+                .font(font(tx::BADGE).features(crate::style::TNUM))
                 .color(color(ink::BADGE_TEXT))
                 .transition(Transition::roll(Edge::Top))
                 .transition_motion(roll.enter, roll.exit),
@@ -716,7 +716,7 @@ fn header(s: &AppState, fx: Fx, px: f32, count: usize) -> El {
             row().clip_y().child(
                 text(count.to_string())
                     .key(format!("count-{count}"))
-                    .font(font(tx::SUBTITLE).features("tnum"))
+                    .font(font(tx::SUBTITLE).features(crate::style::TNUM))
                     .color(color(c::FAINT))
                     .transition(Transition::roll(Edge::Top))
                     .transition_motion(roll.enter, roll.exit),

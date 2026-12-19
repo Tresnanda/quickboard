@@ -838,7 +838,7 @@ pub fn cropper(_s: &AppState, cp: &Cropper, fx: Fx, window: (f32, f32)) -> Vec<E
                 .key("crop-zoom-value")
                 .w(cr::ZOOM_LABEL_W)
                 .align(rune::Align::Center)
-                .font(font(tx::ZOOM).features("tnum"))
+                .font(font(tx::ZOOM).features(crate::style::TNUM))
                 .color(color(Rgba::white(1.0))),
         )
         .child(zoom_btn(

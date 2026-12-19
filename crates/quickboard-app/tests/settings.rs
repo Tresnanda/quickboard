@@ -332,3 +332,28 @@ fn updates_show_the_version_and_check_through_the_updater() {
     run_for(&mut rt, 0.2);
     assert!(shows_text(&rt, "You're on the latest version."));
 }
+
+#[test]
+fn counts_use_tabular_figures() {
+    // Rune only reads quoted feature tags ('tnum' 1); a bare "tnum" left every count in
+    // proportional figures, "1" 4 pt narrower than "6". The stat digits are one text each.
+    let fakes = Fakes::new(true);
+    let mut rt = demo(&fakes);
+    to_settings(&mut rt);
+    let digits: Vec<(String, f32)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains("/stat-"))
+        .filter_map(|e| {
+            let t = e.text.clone()?;
+            (t.len() == 1 && t.chars().all(|c| c.is_ascii_digit())).then_some((t, e.rect[2]))
+        })
+        .collect();
+    let distinct: std::collections::HashSet<&str> = digits.iter().map(|(t, _)| t.as_str()).collect();
+    assert!(distinct.len() >= 2, "the demo's stats show two different digits: {digits:?}");
+    let w = digits[0].1;
+    assert!(
+        digits.iter().all(|(_, dw)| (dw - w).abs() < 0.01),
+        "every digit has the same advance: {digits:?}"
+    );
+}

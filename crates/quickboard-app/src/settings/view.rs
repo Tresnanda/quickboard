@@ -806,7 +806,8 @@ fn rolling_number(value: &str, motion: Motion) -> El {
         digits = digits.child(
             text(ch.to_string())
                 .key(format!("d{from_right}-{ch}"))
-                .font(font(tx_::STAT))
+                // Tabular, as v0.2.5's `.tabular` stat (counts use tabular figures).
+                .font(font(tx_::STAT).features(crate::style::TNUM))
                 .color(color(c::INK))
                 .transition(Transition::asymmetric(
                     Transition::offset(0.0, -tx_::STAT.line_height * 0.6)

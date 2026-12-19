@@ -15,6 +15,10 @@ pub fn color(c: Rgba) -> Color {
     Color::srgb(c.rgb()).alpha(c.a)
 }
 
+/// Tabular figures, for counts and times (`.tabular` in v0.2.5). Rune reads CSS
+/// `font-feature-settings` syntax: a bare `tnum` is ignored, so the tag must be quoted.
+pub const TNUM: &str = "'tnum' 1";
+
 /// A theme text style: size, weight, line height and tracking (em → points). The family is
 /// the app's sans, Plus Jakarta Sans (`AppSpec::families`).
 pub fn font(t: TextStyle) -> rune::TextStyle {

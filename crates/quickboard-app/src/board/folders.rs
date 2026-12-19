@@ -206,7 +206,8 @@ fn shape(name: &str, count: usize, width: f32) -> El {
                 .gap(4.0)
                 .child(
                     text(count.to_string())
-                        .font(font(tx::FOLDER_COUNT))
+                        // Tabular, as CategoryCard.tsx's `.tabular` count.
+                        .font(font(tx::FOLDER_COUNT).features(crate::style::TNUM))
                         .color(color(c::INK)),
                 )
                 .child(

@@ -265,7 +265,7 @@ pub fn item_row(s: &AppState, fx: Fx, window: (f32, f32), item: &Item) -> El {
         line = line.child(
             row().w(r::TIME_W).justify_end().child(
                 text(relative_time(data::recency(item), now_ms()))
-                    .font(font(tx::ROW_TIME).features("tnum"))
+                    .font(font(tx::ROW_TIME).features(crate::style::TNUM))
                     .color(color(c::FAINTER)),
             ),
         );
