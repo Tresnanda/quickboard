@@ -88,7 +88,10 @@ fn the_tauri_cutover_flag_defaults_off_and_persists() {
             ..Default::default()
         })
         .unwrap();
-    assert!(f.tauri_cutover && !f.onboarded, "only its own field changes");
+    assert!(
+        f.tauri_cutover && !f.onboarded,
+        "only its own field changes"
+    );
     drop(core);
     let core = env.open();
     assert!(core.flags().unwrap().tauri_cutover);

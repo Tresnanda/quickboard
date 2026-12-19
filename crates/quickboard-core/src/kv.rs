@@ -175,7 +175,13 @@ impl FlagsPatch {
         macro_rules! set {
             ($($f:ident),*) => { $(if let Some(v) = self.$f { f.$f = v; })* };
         }
-        set!(onboarded, welcomed, tray_seen, recovery_nudged, tauri_cutover);
+        set!(
+            onboarded,
+            welcomed,
+            tray_seen,
+            recovery_nudged,
+            tauri_cutover
+        );
     }
 }
 
