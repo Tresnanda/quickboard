@@ -1,0 +1,1 @@
+[{"t":0.05,"key":"covers-ready","wait_s":90},{"t":1.0,"key":"nudge-add"},{"t":2.2,"focus_key":"commit-category","wait_s":5,"ring":false},{"t":2.3,"type":"type","text":"e"}]

@@ -1,1 +1,1 @@
-[{"t":0.05,"key":"covers-ready","wait_s":20},{"t":0.4,"type":"click","key":"env-Personal"},{"t":0.9,"type":"click","key":"folder-Travel"},{"t":1.6,"type":"click","x":500,"y":202}]
+[{"t":0.05,"key":"covers-ready","wait_s":20},{"t":0.4,"type":"click","key":"env-Personal"},{"t":0.9,"type":"click","key":"folder-Travel"},{"t":1.6,"type":"click","x":500,"y":255}]
