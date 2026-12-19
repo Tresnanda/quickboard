@@ -6,7 +6,8 @@ use quickboard_theme::board::{self as t, header as h, icon as ic, ink, sidebar a
 use quickboard_theme::color::{self as c, literal, overlay};
 use quickboard_theme::{radius, shadow, space, Icon, TintName};
 use rune::{
-    col, el, row, text, text_input, Align, Cx, Edge, El, ScrollSpec, SurfaceFit, Transition, Tx,
+    col, el, row, text, text_input, Align, Current, Cx, Edge, El, HasPopup, ScrollSpec, SurfaceFit,
+    Transition, Tx,
 };
 
 use super::data::{self, ContentType};
@@ -331,7 +332,6 @@ fn nav_row(
         .key(key.to_owned())
         .role("link")
         .label(label.to_owned())
-        .checked(active)
         .focusable(true)
         .press_on_return()
         .w_full()
@@ -340,6 +340,11 @@ fn nav_row(
         .gap(sb::ROW_GAP)
         .items_center()
         .radius(sb::ROW_RADIUS);
+    // The page showing is the link's current page (`aria-current`), not a checked state: a
+    // checked link reads on macOS as a checkbox-like value, and VoiceOver didn't press it.
+    if active {
+        e = e.current(Current::Page);
+    }
     if active {
         let slide = fx.part(if pill == "sb-nav" { "BRD-12" } else { "BRD-13" }, 0);
         e = e.child(
@@ -401,7 +406,7 @@ fn env_header(s: &AppState, fx: Fx) -> El {
         .key("env-toggle")
         .role("button")
         .label("Environments")
-        .checked(s.ui.env_list_open)
+        .expanded(s.ui.env_list_open)
         .focusable(true)
         .press_on_return()
         .grow(1.0)
@@ -787,7 +792,8 @@ fn controls(s: &AppState, fx: Fx) -> El {
         .key("type-trigger")
         .role("button")
         .label(format!("Type filter: {label}"))
-        .checked(s.ui.type_menu)
+        .expanded(s.ui.type_menu)
+        .has_popup(HasPopup::Menu)
         .focusable(true)
         .press_on_return()
         .h(h::CONTROL_H)
