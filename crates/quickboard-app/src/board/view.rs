@@ -670,11 +670,11 @@ fn home(s: &AppState, fx: Fx, window: (f32, f32)) -> El {
                 .w_full()
                 .window_drag(),
         )
-        .child(header(s, fx, px, visible.len()))
+        .child(header(s, fx, px, visible.len(), window))
         .child(body(s, fx, window, px, &visible))
 }
 
-fn header(s: &AppState, fx: Fx, px: f32, count: usize) -> El {
+fn header(s: &AppState, fx: Fx, px: f32, count: usize, window: (f32, f32)) -> El {
     let swap = fx.part("BRD-21", 0);
     let incoming = fx.part("BRD-21", 1);
     let title_text = title(s);
@@ -709,6 +709,9 @@ fn header(s: &AppState, fx: Fx, px: f32, count: usize) -> El {
             .label(title_text)
             .font(font(tx::TITLE))
             .color(color(c::INK))
+            // A long folder name ends in "…" at the card's edge instead of running past it.
+            .shrink()
+            .truncate()
             .transition(Transition::blur(5.0).combined(Transition::opacity()))
             .transition_motion(incoming.enter, swap.exit)
             .enter_delay(swap.exit_duration()),
@@ -750,10 +753,15 @@ fn header(s: &AppState, fx: Fx, px: f32, count: usize) -> El {
         .pt(h::PAD_TOP)
         .child(title_row)
         .child(subtitle)
-        .child(controls(s, fx))
+        .child(controls(s, fx, window))
 }
 
-fn controls(s: &AppState, fx: Fx) -> El {
+fn controls(s: &AppState, fx: Fx, window: (f32, f32)) -> El {
+    let placeholder = if notices::card_width(window) >= h::SEARCH_FULL_FROM {
+        "Search your notes, links, files\u{2026}"
+    } else {
+        "Search\u{2026}"
+    };
     let (ss, sstroke) = ic::SEARCH;
     let search = row()
         .key("search-box")
@@ -781,7 +789,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
                 .align_y(Align::Center)
                 .color(color(c::INK))
                 .caret_color(color(c::INK))
-                .placeholder("Search your notes, links, files…", color(c::FAINTER))
+                .placeholder(placeholder, color(c::FAINTER))
                 .on_edit(|s: &mut AppState| &mut s.ui.query),
         )
         .child(shortcut("\u{2318}K", c::HAIR, c::FAINT, tx::SHORTCUT_QUIET));

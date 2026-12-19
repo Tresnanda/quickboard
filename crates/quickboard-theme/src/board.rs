@@ -191,6 +191,9 @@ pub mod header {
     pub const PULSE_BOX: f32 = 12.0;
     pub const PULSE_DOT: f32 = 6.0;
     pub const PULSE_INSET: f32 = -4.0;
+    /// Below this board-card width the search placeholder is "Search…": the full one would be
+    /// cut mid-word beside the type filter and the Tray button.
+    pub const SEARCH_FULL_FROM: f32 = 510.0;
     /// Scroll body bottom padding (`pb-8`).
     pub const BODY_PAD_BOTTOM: f32 = 32.0;
     /// Section labels: `mb-3`; Folders section `mb-7`, Pinned section `mb-6`.
@@ -241,6 +244,9 @@ pub mod folder {
     pub const TAB_RISE: f32 = 23.0;
     pub const TAB_RADIUS: f32 = 13.0;
     pub const PAD_X: f32 = 14.0;
+    /// The name's average advance (15 pt extra bold): brd-13's "Engineeri…" measures 6.8 pt a
+    /// character. A name longer than its tab holds gets a tooltip with all of it.
+    pub const NAME_CHAR_W: f32 = 6.8;
     /// The concave fillet joining the tab to the body: 14 pt, cut by a 13 pt circle.
     pub const FILLET: f32 = 14.0;
     pub const FILLET_CUT: f32 = 13.0;
@@ -854,6 +860,13 @@ mod tests {
             - crate::space::SIDEBAR_WIDTH
             - crate::space::SHELL_GAP;
         assert_eq!(board, 550.0);
+        // The default window keeps the full search placeholder; the minimum one doesn't.
+        assert!(board >= header::SEARCH_FULL_FROM);
+        let min_board = 640.0
+            - 2.0 * crate::space::SHELL_PADDING
+            - crate::space::SIDEBAR_WIDTH
+            - crate::space::SHELL_GAP;
+        assert!(min_board < header::SEARCH_FULL_FROM);
         // The board's text column starts 20 pt into the card.
         assert_eq!(header::PAD_X, 20.0);
         // The reference window is narrower than the wide breakpoint.
