@@ -623,3 +623,40 @@ fn a_removed_row_leaves_with_the_tap_and_undo_brings_it_back_at_once() {
     run(&mut rt, 20);
     assert!(tray_lists(&mut rt, "Draft reply"));
 }
+
+#[test]
+fn the_category_suggestions_draw_over_the_staged_rows() {
+    // On the Mac the list hung below the fields card *under* the staged-rows card, only its top
+    // edge and last option showing. It must draw above everything in the sheet.
+    let fakes = Fakes::new(true);
+    let mut rt = open_tray(&fakes);
+    click(&mut rt, "tray-save");
+    run(&mut rt, 30);
+    click_main(&mut rt, "commit-category");
+    run(&mut rt, 30);
+    let list = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("commit-category-suggestions"))
+        .expect("the Category field suggests the board's Categories");
+    let rows = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("commit-rows"))
+        .expect("the staged rows")
+        .rect;
+    let l = list.rect;
+    assert!(
+        l[1] + l[3] > rows[1],
+        "the list reaches over the rows card (else this test proves nothing): {l:?} {rows:?}"
+    );
+    let over = rt.drawn_above("commit-category-suggestions");
+    let covering: Vec<_> = over
+        .iter()
+        .filter(|o| {
+            let [x, y, w, h] = o.rect;
+            (x + w).min(l[0] + l[2]) > x.max(l[0]) && (y + h).min(l[1] + l[3]) > y.max(l[1])
+        })
+        .collect();
+    assert!(covering.is_empty(), "drawn over the suggestions: {covering:?}");
+}

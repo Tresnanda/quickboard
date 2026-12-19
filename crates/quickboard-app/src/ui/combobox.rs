@@ -69,6 +69,9 @@ pub fn suggestions(
         .border_layout()
         .border(1.0, color(c::HAIR))
         .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 5.0)
+        // Over everything after it in the tree: anchored, it still painted in tree order, so the
+        // commit sheet's staged-rows card covered the list hanging below the fields card.
+        .raise()
         .transition(Transition::offset(0.0, -4.0).combined(Transition::opacity()))
         .transition_motion(open.enter, open.exit);
     for (i, o) in options.iter().enumerate() {
