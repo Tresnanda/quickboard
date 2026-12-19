@@ -1,8 +1,10 @@
 //! How one run of the app is set up: its identity, where its data comes from and which platform
 //! pieces it uses. `main` builds one from the command line; tests build their own.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use quickboard_core::crypto::DataKey;
 use quickboard_core::platform::KeyProvider;
@@ -128,7 +130,97 @@ impl Launch {
 /// An opened core, plus the demo folder it lives in (kept alive as long as the app).
 pub struct Opened {
     pub core: Arc<Core>,
-    pub demo_dir: Option<tempfile::TempDir>,
+    pub demo_dir: Option<DemoDir>,
+}
+
+/// What every demo folder's name starts with, in the system temp folder.
+pub const DEMO_PREFIX: &str = "quickboard-demo-";
+/// The lock file a running demo holds in its folder.
+const DEMO_LOCK: &str = ".lock";
+/// A demo folder without a lock file (made by a build from before locks, which may still be
+/// running, or caught between its creation and its lock) is only swept once it is a day old.
+pub const UNLOCKED_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// `--demo`'s and `--first-run`'s throwaway folder. It holds an exclusive lock on its `.lock`
+/// file while the app runs, and is deleted when dropped. Rune ends the process with `_exit`, which
+/// runs no destructors, so the app drops it in its `on_quit` hook; a demo killed or crashed leaves
+/// its folder unlocked, and the next demo launch sweeps it ([`sweep_demo_dirs`]).
+pub struct DemoDir {
+    path: PathBuf,
+    lock: Option<File>,
+}
+
+impl DemoDir {
+    /// A new locked folder in `root`.
+    pub fn create_in(root: &Path) -> std::io::Result<DemoDir> {
+        let path = tempfile::Builder::new()
+            .prefix(DEMO_PREFIX)
+            .tempdir_in(root)?
+            .keep();
+        // From here the folder is ours: an error below drops it again.
+        let mut demo = DemoDir { path, lock: None };
+        let lock = File::create(demo.path.join(DEMO_LOCK))?;
+        lock.try_lock().map_err(std::io::Error::other)?;
+        demo.lock = Some(lock);
+        Ok(demo)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for DemoDir {
+    /// Core's threads may still be writing into the folder (a cover landing in its cache), which
+    /// can make one pass of `remove_dir_all` fail: try a few times, briefly. Whatever is left is
+    /// unlocked once the process ends, and the next demo launch sweeps it.
+    fn drop(&mut self) {
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.path).is_ok() || !self.path.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        drop(self.lock.take());
+    }
+}
+
+/// Delete every demo folder in `root` whose app is gone: its lock file is free, or it has none
+/// and is older than `unlocked_grace`. Folders a running demo holds are left alone, as is
+/// anything not named like a demo folder. Returns how many it deleted.
+pub fn sweep_demo_dirs(root: &Path, unlocked_grace: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut swept = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(DEMO_PREFIX) {
+            continue;
+        }
+        // Never follow a link out of the temp folder.
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let stale = match File::open(path.join(DEMO_LOCK)) {
+            Ok(lock) => match lock.try_lock() {
+                Ok(()) => true,
+                Err(std::fs::TryLockError::WouldBlock) => false,
+                Err(std::fs::TryLockError::Error(_)) => false,
+            },
+            Err(_) => entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= unlocked_grace),
+        };
+        if stale && std::fs::remove_dir_all(&path).is_ok() {
+            swept += 1;
+        }
+    }
+    swept
 }
 
 /// Why core didn't open.
@@ -180,9 +272,9 @@ impl Launch {
                 })
             }
             DataSource::Demo => {
-                let dir = tempfile::Builder::new()
-                    .prefix("quickboard-demo-")
-                    .tempdir()
+                let root = std::env::temp_dir();
+                sweep_demo_dirs(&root, UNLOCKED_GRACE);
+                let dir = DemoDir::create_in(&root)
                     .map_err(|e| OpenFailure::Setup(format!("demo folder: {e}")))?;
                 let core = Core::open(Paths::new(dir.path().join("data")), &MemoryKeys::default())
                     .map_err(OpenFailure::Core)?;
@@ -211,3 +303,45 @@ impl Launch {
 
 /// The key of a demo folder kept between runs. Demo data only: never a real one.
 const DEMO_KEY: [u8; 32] = [0x51; 32];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_demo_folder_is_deleted_when_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let demo = DemoDir::create_in(root.path()).unwrap();
+        let path = demo.path().to_owned();
+        assert!(path.join(DEMO_LOCK).exists());
+        drop(demo);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_sweep_deletes_only_folders_whose_app_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        // A demo that is running: locked.
+        let live = DemoDir::create_in(root.path()).unwrap();
+        // A demo that was killed: its lock file is there but free.
+        let killed = root.path().join(format!("{DEMO_PREFIX}killed"));
+        std::fs::create_dir(&killed).unwrap();
+        std::fs::write(killed.join(DEMO_LOCK), b"").unwrap();
+        std::fs::write(killed.join("quickboard.db"), b"data").unwrap();
+        // From before locks: no lock file.
+        let old = root.path().join(format!("{DEMO_PREFIX}old"));
+        std::fs::create_dir(&old).unwrap();
+        // Something else entirely.
+        let other = root.path().join("someone-elses-folder");
+        std::fs::create_dir(&other).unwrap();
+
+        // A fresh unlocked folder is still within its grace.
+        assert_eq!(sweep_demo_dirs(root.path(), UNLOCKED_GRACE), 1);
+        assert!(!killed.exists());
+        assert!(old.exists() && live.path().exists() && other.exists());
+        // Past the grace, the unlocked one goes too; the running demo stays.
+        assert_eq!(sweep_demo_dirs(root.path(), Duration::ZERO), 1);
+        assert!(!old.exists());
+        assert!(live.path().exists() && other.exists());
+    }
+}

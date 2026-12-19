@@ -126,8 +126,11 @@ its poll when a timer it owns fires, every core action landing, and core's chang
    sit at (18, 9) pt (close button's top-left; brd-13 puts its centre at (25, 16)) and stay
    there across resizes and full screen. Only the 32 pt strip over the sidebar, the logo row
    and the 28 pt strip over the board drag the window; everything else clicks.
-3. **Accessibility banner.** Without Accessibility the banner shows, centred; "Open Settings"
-   opens Privacy › Accessibility; granting it hides the banner within 2.5 s; ✕ dismisses it.
+3. **Accessibility banner.** Without Accessibility the banner shows, centred in the notice band
+   above the board (`docs/parity/polish.md`), naming this build's hotkey (⌃⌥Space in dogfood,
+   ⌥Space in production) and wrapping rather than cutting off; "Open Settings" opens Privacy ›
+   Accessibility; granting it hides the banner within 2.5 s and the board moves back up; ✕
+   dismisses it.
 4. **Touch ID.** On a Confidential item: "Touch ID to reveal" shows the value and hides it after
    the Settings auto-hide time; Copy asks first; Edit asks before reading the value; unticking
    Confidential and saving asks, and a cancel changes nothing (quietly); with Settings' "Lock on

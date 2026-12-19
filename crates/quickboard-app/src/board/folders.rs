@@ -125,6 +125,11 @@ fn card(s: &AppState, fx: Fx, name: &str, count: usize, width: f32) -> El {
     .group_opacity(0.0, 1.0)
     .group_motion(fx.part("BRD-44", 0).enter, fx.part("BRD-44", 0).exit)
     .on_press(move |s: &mut AppState, tx: &mut Tx| s.open_folder_editor(&edit_name, tx));
+    // The tab cuts a long name short: hovering the card shows all of it.
+    let tab_text = (width - 2.0 * f::PAD) * f::TAB_W_FRACTION - 2.0 * f::PAD_X;
+    if name.chars().count() as f32 * f::NAME_CHAR_W > tab_text {
+        e = e.help(name.to_owned());
+    }
     e = e
         .child(el().grow(1.0))
         .child(shape(name, count, width - 2.0 * f::PAD))

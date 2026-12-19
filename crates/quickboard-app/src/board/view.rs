@@ -6,7 +6,8 @@ use quickboard_theme::board::{self as t, header as h, icon as ic, ink, sidebar a
 use quickboard_theme::color::{self as c, literal, overlay};
 use quickboard_theme::{radius, shadow, space, Icon, TintName};
 use rune::{
-    col, el, row, text, text_input, Align, Cx, Edge, El, ScrollSpec, SurfaceFit, Transition, Tx,
+    col, el, row, text, text_input, Align, Current, Cx, Edge, El, HasPopup, ScrollSpec, SurfaceFit,
+    Transition, Tx,
 };
 
 use super::data::{self, ContentType};
@@ -51,8 +52,19 @@ pub fn board_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root
 }
 
-/// The canvas with its two floating cards.
+/// The canvas with its two floating cards. The board card stacks the top notice band, the page
+/// and the bottom notice band ([`notices`]): the page takes what the bands leave.
 fn shell(s: &AppState, fx: Fx, window: (f32, f32), main: El) -> El {
+    let page = notices::reflow(
+        col()
+            .key("board-page")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .child(main),
+        fx,
+    );
     let board = col()
         .key("board-card")
         .grow(1.0)
@@ -65,8 +77,9 @@ fn shell(s: &AppState, fx: Fx, window: (f32, f32), main: El) -> El {
         .border_layout()
         .border(1.0, color(c::BORDER))
         .clip_rounded(radius::SHELL)
-        .child(main)
-        .children(notices::board_notices(s, fx, window));
+        .child(notices::top_band(s, fx, window))
+        .child(page)
+        .child(notices::bottom_band(s, fx));
     row()
         .key("shell")
         .w_full()
@@ -319,7 +332,6 @@ fn nav_row(
         .key(key.to_owned())
         .role("link")
         .label(label.to_owned())
-        .checked(active)
         .focusable(true)
         .press_on_return()
         .w_full()
@@ -328,6 +340,11 @@ fn nav_row(
         .gap(sb::ROW_GAP)
         .items_center()
         .radius(sb::ROW_RADIUS);
+    // The page showing is the link's current page (`aria-current`), not a checked state: a
+    // checked link reads on macOS as a checkbox-like value, and VoiceOver didn't press it.
+    if active {
+        e = e.current(Current::Page);
+    }
     if active {
         let slide = fx.part(if pill == "sb-nav" { "BRD-12" } else { "BRD-13" }, 0);
         e = e.child(
@@ -389,7 +406,7 @@ fn env_header(s: &AppState, fx: Fx) -> El {
         .key("env-toggle")
         .role("button")
         .label("Environments")
-        .checked(s.ui.env_list_open)
+        .expanded(s.ui.env_list_open)
         .focusable(true)
         .press_on_return()
         .grow(1.0)
@@ -653,11 +670,11 @@ fn home(s: &AppState, fx: Fx, window: (f32, f32)) -> El {
                 .w_full()
                 .window_drag(),
         )
-        .child(header(s, fx, px, visible.len()))
+        .child(header(s, fx, px, visible.len(), window))
         .child(body(s, fx, window, px, &visible))
 }
 
-fn header(s: &AppState, fx: Fx, px: f32, count: usize) -> El {
+fn header(s: &AppState, fx: Fx, px: f32, count: usize, window: (f32, f32)) -> El {
     let swap = fx.part("BRD-21", 0);
     let incoming = fx.part("BRD-21", 1);
     let title_text = title(s);
@@ -692,6 +709,9 @@ fn header(s: &AppState, fx: Fx, px: f32, count: usize) -> El {
             .label(title_text)
             .font(font(tx::TITLE))
             .color(color(c::INK))
+            // A long folder name ends in "…" at the card's edge instead of running past it.
+            .shrink()
+            .truncate()
             .transition(Transition::blur(5.0).combined(Transition::opacity()))
             .transition_motion(incoming.enter, swap.exit)
             .enter_delay(swap.exit_duration()),
@@ -733,10 +753,15 @@ fn header(s: &AppState, fx: Fx, px: f32, count: usize) -> El {
         .pt(h::PAD_TOP)
         .child(title_row)
         .child(subtitle)
-        .child(controls(s, fx))
+        .child(controls(s, fx, window))
 }
 
-fn controls(s: &AppState, fx: Fx) -> El {
+fn controls(s: &AppState, fx: Fx, window: (f32, f32)) -> El {
+    let placeholder = if notices::card_width(window) >= h::SEARCH_FULL_FROM {
+        "Search your notes, links, files\u{2026}"
+    } else {
+        "Search\u{2026}"
+    };
     let (ss, sstroke) = ic::SEARCH;
     let search = row()
         .key("search-box")
@@ -764,7 +789,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
                 .align_y(Align::Center)
                 .color(color(c::INK))
                 .caret_color(color(c::INK))
-                .placeholder("Search your notes, links, files…", color(c::FAINTER))
+                .placeholder(placeholder, color(c::FAINTER))
                 .on_edit(|s: &mut AppState| &mut s.ui.query),
         )
         .child(shortcut("\u{2318}K", c::HAIR, c::FAINT, tx::SHORTCUT_QUIET));
@@ -775,7 +800,8 @@ fn controls(s: &AppState, fx: Fx) -> El {
         .key("type-trigger")
         .role("button")
         .label(format!("Type filter: {label}"))
-        .checked(s.ui.type_menu)
+        .expanded(s.ui.type_menu)
+        .has_popup(HasPopup::Menu)
         .focusable(true)
         .press_on_return()
         .h(h::CONTROL_H)
@@ -808,7 +834,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
         .key("tray-button")
         .role("button")
         .label("Show tray")
-        .help("Show tray (\u{2325}\u{21e7}Space)")
+        .help(format!("Show tray ({})", s.launch.identity.tray_label()))
         .focusable(true)
         .press_on_return()
         .h(h::CONTROL_H)

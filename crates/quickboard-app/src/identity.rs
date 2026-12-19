@@ -80,12 +80,67 @@ pub const BUILD: Identity = PRODUCTION;
 pub const BUILD: Identity = DOGFOOD;
 
 impl Identity {
+    /// The Summon hotkey as key caps, in macOS order (`["⌃", "⌥", "Space"]` in dogfood).
+    pub fn summon_keys(&self) -> Vec<String> {
+        key_caps(self.summon_hotkey)
+    }
+
+    /// The Tray hotkey as key caps (`["⌥", "⇧", "Space"]` in production).
+    pub fn tray_keys(&self) -> Vec<String> {
+        key_caps(self.tray_hotkey)
+    }
+
+    /// The Summon hotkey as copy names it: "⌥Space", "⌃⌥Space" in dogfood.
+    pub fn summon_label(&self) -> String {
+        self.summon_keys().concat()
+    }
+
+    /// The Tray hotkey as copy names it: "⌥⇧Space", "⌃⌥⇧Space" in dogfood.
+    pub fn tray_label(&self) -> String {
+        self.tray_keys().concat()
+    }
+
     /// This build's data folder: `<app data>/<bundle id>`, the folder Tauri's `app_data_dir()`
     /// resolves to and the one the Tauri app opens core in (`Paths { data_dir:
     /// app_data_dir(), .. }`, `quickboard.db` and `blobs/` directly inside).
     pub fn data_dir(&self) -> Option<PathBuf> {
         app_data_root().map(|root| root.join(self.bundle_id))
     }
+}
+
+/// A shortcut spec (`"ctrl+alt+shift+space"`) as key caps: modifiers in the order macOS menus
+/// draw them (⌃ ⌥ ⇧ ⌘), then the key. Every place that names a hotkey reads it from here, so
+/// the dogfood build never says ⌥Space.
+pub fn key_caps(spec: &str) -> Vec<String> {
+    const MODS: [(&str, &str); 4] = [
+        ("ctrl", "\u{2303}"),
+        ("alt", "\u{2325}"),
+        ("shift", "\u{21e7}"),
+        ("cmd", "\u{2318}"),
+    ];
+    let parts: Vec<String> = spec.split('+').map(|p| p.trim().to_lowercase()).collect();
+    let alias = |p: &str| match p {
+        "control" => "ctrl".to_owned(),
+        "option" | "opt" => "alt".to_owned(),
+        "super" | "command" | "meta" | "logo" => "cmd".to_owned(),
+        other => other.to_owned(),
+    };
+    let parts: Vec<String> = parts.iter().map(|p| alias(p)).collect();
+    let mut caps: Vec<String> = MODS
+        .iter()
+        .filter(|(name, _)| parts.iter().any(|p| p == name))
+        .map(|(_, glyph)| (*glyph).to_owned())
+        .collect();
+    let key = parts
+        .iter()
+        .find(|p| !MODS.iter().any(|(name, _)| name == p));
+    caps.push(match key.map(String::as_str) {
+        Some("space") | None => "Space".to_owned(),
+        Some("tab") => "\u{21e5}".to_owned(),
+        Some("enter" | "return") => "\u{21a9}".to_owned(),
+        Some(k) => k.to_uppercase(),
+    });
+    caps
 }
 
 /// The OS families whose data folders differ.
@@ -187,6 +242,18 @@ mod tests {
             DOGFOOD
         };
         assert_eq!(BUILD, want);
+    }
+
+    #[test]
+    fn hotkeys_read_as_key_caps_in_mac_order() {
+        assert_eq!(DOGFOOD.summon_keys(), ["\u{2303}", "\u{2325}", "Space"]);
+        assert_eq!(DOGFOOD.summon_label(), "\u{2303}\u{2325}Space");
+        assert_eq!(DOGFOOD.tray_label(), "\u{2303}\u{2325}\u{21e7}Space");
+        assert_eq!(PRODUCTION.summon_label(), "\u{2325}Space");
+        assert_eq!(PRODUCTION.tray_keys(), ["\u{2325}", "\u{21e7}", "Space"]);
+        // Order and aliases don't change the caps.
+        assert_eq!(key_caps("shift+cmd+K"), ["\u{21e7}", "\u{2318}", "K"]);
+        assert_eq!(key_caps("option+control+space"), key_caps("ctrl+alt+space"));
     }
 
     #[test]

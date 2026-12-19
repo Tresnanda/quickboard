@@ -1,13 +1,19 @@
-//! Banners and notices over the board card: the Accessibility banner (`AccessibilityBanner.tsx`)
-//! and the update banner (`UpdateBanner.tsx`) at the top, centred; the Tray's "N things waiting
-//! in your tray" nudge ([`crate::tray::nudge`], `TrayNudge.tsx`), also centred under them (the
-//! reference sat it off to the right, over the banners: a bug we don't copy); and M1d's upgrade
-//! notices (`UpgradeNotices.tsx`) at the bottom right: what the
-//! upgrade set aside, and the recovery-key nudge.
+//! Banners and notices in the board card: the Accessibility banner (`AccessibilityBanner.tsx`),
+//! the update banner (`UpdateBanner.tsx`) and the Tray's "N things waiting in your tray" nudge
+//! ([`crate::tray::nudge`], `TrayNudge.tsx`) in the top band, centred and stacked; M1d's upgrade
+//! notices (`UpgradeNotices.tsx`: what the upgrade set aside, the recovery-key nudge) in the
+//! bottom band, at the right.
+//!
+//! v0.2.5 floated every one of them over the card (`absolute top-3`, the nudge `right-3 top-3`,
+//! the upgrade notices `bottom-3 right-3`), so with all of them showing they covered each other,
+//! the header and the search field. Here the bands are in the card's flow: the board's content
+//! gives them room, and the content moves on the banners' own spring (BRD-02) when one arrives or
+//! leaves. Banner text wraps instead of truncating; a wrapped banner keeps
+//! [`b::RADIUS`] and becomes a rounded card.
 
 use quickboard_theme::board::{self as t, banner as b, icon as ic, ink, text as tx};
 use quickboard_theme::color::{self as c, overlay};
-use quickboard_theme::{Icon, Rgba};
+use quickboard_theme::{space, Icon, Rgba};
 use rune::{col, el, row, text, El, Transition, Tx};
 
 use super::Update;
@@ -22,49 +28,72 @@ pub fn recovery_nudge(s: &AppState) -> bool {
     f.onboarded && !f.recovery_nudged && !s.board.recovery.saved
 }
 
-/// Every notice that shows now, as layers over the board card.
-pub fn board_notices(s: &AppState, fx: Fx, window: (f32, f32)) -> Vec<El> {
-    let mut out = Vec::new();
-    let mut top = col()
-        .key("top-notices")
-        .pin(Some(0.0), Some(b::INSET), Some(0.0), None)
-        .gap(8.0)
-        .items_center();
-    let mut any_top = false;
+/// The board card's width in a `window`-sized main window.
+pub fn card_width(window: (f32, f32)) -> f32 {
+    window.0 - 2.0 * space::SHELL_PADDING - space::SIDEBAR_WIDTH - space::SHELL_GAP
+}
+
+/// How the board's content follows the bands: on the banners' own spring (BRD-02). Window
+/// resizes and Reduce Motion land at once (`frame_motion`).
+pub fn reflow(e: El, fx: Fx) -> El {
+    e.frame_motion(fx.part("BRD-02", 0).enter)
+}
+
+/// The top band: the banners, then the Tray's nudge (M4), centred and stacked. Always in the
+/// tree, empty and zero tall when nothing shows, so the content's move is animated both ways.
+pub fn top_band(s: &AppState, fx: Fx, window: (f32, f32)) -> El {
+    let band_w = card_width(window) - 2.0 * b::INSET;
+    let mut notices = Vec::new();
     if !s.ui.ax_granted && !s.ui.ax_dismissed {
-        top = top.child(ax_banner(fx));
-        any_top = true;
+        notices.push(ax_banner(s, fx, band_w));
     }
     if s.ui.update != Update::Idle && !s.ui.update_dismissed {
-        top = top.child(update_banner(&s.ui.update, fx));
-        any_top = true;
+        notices.push(update_banner(&s.ui.update, fx));
     }
-    // The Tray's own pill (M4), under the banners.
-    if let Some(nudge) = crate::tray::nudge::nudge(s, fx.motion, window.0) {
-        top = top.child(nudge);
-        any_top = true;
+    if let Some(nudge) = crate::tray::nudge::nudge(s, fx.motion, band_w) {
+        notices.push(nudge);
     }
-    if any_top {
-        out.push(top);
-    }
-    let mut bottom = col()
-        .key("bottom-notices")
-        .pin(None, None, Some(b::INSET), Some(b::INSET))
-        .gap(b::NOTICE_GAP)
-        .items_end();
-    let mut any_bottom = false;
+    band("top-notices", !notices.is_empty(), fx)
+        .pt(if notices.is_empty() { 0.0 } else { b::INSET })
+        .items_center()
+        .children(notices)
+}
+
+/// The bottom band: what the upgrade set aside, and the recovery-key nudge, at the right.
+pub fn bottom_band(s: &AppState, fx: Fx) -> El {
+    let mut notices = Vec::new();
     if let Some(q) = &s.ui.quarantine {
-        bottom = bottom.child(quarantine(q.count, q.folder.clone(), fx));
-        any_bottom = true;
+        notices.push(quarantine(q.count, q.folder.clone(), fx));
     }
     if recovery_nudge(s) {
-        bottom = bottom.child(recovery(fx));
-        any_bottom = true;
+        notices.push(recovery(fx));
     }
-    if any_bottom {
-        out.push(bottom);
-    }
-    out
+    band("bottom-notices", !notices.is_empty(), fx)
+        .pt(if notices.is_empty() {
+            0.0
+        } else {
+            b::NOTICE_GAP
+        })
+        .pb(if notices.is_empty() { 0.0 } else { b::INSET })
+        .items_end()
+        .children(notices)
+}
+
+fn band(key: &str, any: bool, fx: Fx) -> El {
+    let e = col()
+        .key(key.to_owned())
+        .role("group")
+        .label(if key == "top-notices" {
+            "Notices"
+        } else {
+            "Upgrade notices"
+        })
+        .w_full()
+        .px(b::INSET)
+        .gap(b::STACK_GAP);
+    // Empty space between the notices still moves the window, like the strip it replaces.
+    let e = if any { e.window_drag() } else { e };
+    reflow(e, fx)
 }
 
 fn enter(e: El, fx: Fx, site: &str) -> El {
@@ -116,31 +145,66 @@ fn banner_shell(key: &str, label: &str, border: Rgba, fill: Rgba) -> El {
         .key(key.to_owned())
         .role("status")
         .label(label.to_owned())
-        .max_w_frac(b::MAX_W)
+        .max_w_full()
+        .min_h(b::LINE_H)
         .pl(b::PAD_LEFT)
         .pr(b::PAD_RIGHT)
         .py(b::PAD_Y)
         .gap(b::GAP)
         .items_center()
-        .radius(quickboard_theme::radius::FULL)
+        .radius(b::RADIUS)
         .fill(color(fill))
         .border_layout()
         .border(1.0, color(border))
-        .clip_rounded(quickboard_theme::radius::FULL)
+        .clip_rounded(b::RADIUS)
 }
 
-fn ax_banner(fx: Fx) -> El {
+/// A banner's message: wraps onto more lines rather than cutting off.
+fn banner_text(message: impl Into<String>, ink_c: Rgba) -> El {
+    text(message.into())
+        .wrap()
+        .shrink()
+        .font(font(tx::BANNER))
+        .color(color(ink_c))
+}
+
+/// The Accessibility banner's message, naming this build's Summon hotkey.
+pub fn ax_message(s: &AppState) -> String {
+    format!(
+        "Turn on Accessibility so {} can paste at your cursor",
+        s.launch.identity.summon_label()
+    )
+}
+
+/// `message` as it shows in a banner with `chrome` points of padding and buttons in a `band`
+/// wide: one line when it fits, else broken at the space nearest its middle, so the second line
+/// isn't one orphaned word. Narrower still, each half wraps on its own.
+pub fn balance(message: &str, band: f32, chrome: f32) -> String {
+    let chars = message.chars().count();
+    if chrome + chars as f32 * b::CHAR_W <= band {
+        return message.to_owned();
+    }
+    let middle = chars / 2;
+    let split = message
+        .char_indices()
+        .enumerate()
+        .filter(|(_, (_, ch))| *ch == ' ')
+        // On a tie, the later space: the longer line comes first.
+        .min_by_key(|(n, _)| (n.abs_diff(middle), std::cmp::Reverse(*n)))
+        .map(|(_, (byte, _))| byte);
+    match split {
+        Some(at) => format!("{}\n{}", &message[..at], &message[at + 1..]),
+        None => message.to_owned(),
+    }
+}
+
+fn ax_banner(s: &AppState, fx: Fx, band_w: f32) -> El {
     let (bs, bstroke) = ic::BANNER;
-    let message = "Turn on Accessibility so \u{2325}Space can paste at your cursor";
-    let e = banner_shell("ax-banner", message, ink::AX_BORDER, ink::AX_BG)
+    let message = ax_message(s);
+    let shown = balance(&message, band_w, b::AX_CHROME_W);
+    let e = banner_shell("ax-banner", &message, ink::AX_BORDER, ink::AX_BG)
         .child(icon(Icon::Zap, bs, bstroke, ink::AX_ICON))
-        .child(
-            text(message)
-                .shrink()
-                .truncate()
-                .font(font(tx::BANNER))
-                .color(color(ink::AX_TEXT)),
-        )
+        .child(banner_text(shown, ink::AX_TEXT))
         .child(
             pill_button(
                 "ax-open",
@@ -187,13 +251,7 @@ fn update_banner(u: &Update, fx: Fx) -> El {
     }
     e = e
         .child(icon(Icon::ArrowUpCircle, bs, bstroke, Rgba::hex(0x3f7a57)))
-        .child(
-            text(message)
-                .shrink()
-                .truncate()
-                .font(font(tx::BANNER))
-                .color(color(Rgba::hex(0x2f5c43))),
-        );
+        .child(banner_text(message, Rgba::hex(0x2f5c43)));
     if matches!(u, Update::Available(_)) {
         e = e.child(
             pill_button(
@@ -218,6 +276,7 @@ fn notice_shell(key: &str, label: &str) -> El {
         .key(key.to_owned())
         .role("status")
         .label(label.to_owned())
+        .max_w_full()
         .pl(b::NUDGE_PAD_LEFT)
         .pr(b::PAD_RIGHT)
         .py(b::PAD_Y)
@@ -313,5 +372,26 @@ impl AppState {
     /// The Accessibility banner's "Open Settings" (System Settings › Privacy › Accessibility).
     pub fn open_accessibility_settings(&mut self) {
         crate::platform::open_accessibility_settings();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_banner_that_fits_stays_on_one_line() {
+        let m = "Turn on Accessibility so \u{2325}Space can paste at your cursor";
+        assert_eq!(balance(m, 1000.0, b::AX_CHROME_W), m);
+    }
+
+    #[test]
+    fn a_banner_that_wraps_breaks_near_its_middle() {
+        let m = "Turn on Accessibility so \u{2303}\u{2325}Space can paste at your cursor";
+        assert_eq!(
+            balance(m, 526.0, b::AX_CHROME_W),
+            "Turn on Accessibility so \u{2303}\u{2325}Space\ncan paste at your cursor"
+        );
+        assert_eq!(balance("Unbroken", 10.0, 0.0), "Unbroken");
     }
 }

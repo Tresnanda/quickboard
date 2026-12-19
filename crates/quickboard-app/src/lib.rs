@@ -31,6 +31,7 @@ pub mod onboarding;
 pub mod paste;
 pub mod placement;
 pub mod platform;
+pub mod real_demo;
 pub mod recovery;
 pub mod settings;
 pub mod state;

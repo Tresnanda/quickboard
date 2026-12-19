@@ -347,10 +347,10 @@ impl View<'_> {
                 setting_row(
                     "row-launch-at-login",
                     "Launch at login",
-                    Some(
-                        "Run quietly in the background so \u{2325}Space works without opening \
-                         the app.",
-                    ),
+                    Some(&format!(
+                        "Run quietly in the background so {} works without opening the app.",
+                        self.s.launch.identity.summon_label()
+                    )),
                     login_switch,
                 ),
             ],

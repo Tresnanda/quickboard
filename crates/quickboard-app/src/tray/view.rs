@@ -932,7 +932,7 @@ fn shelf_list(s: &AppState, k: Ctx) -> El {
             empty(
                 Icon::Layers,
                 copy::NOTHING_STAGED,
-                copy::NOTHING_STAGED_HINT,
+                &copy::nothing_staged_hint(&s.launch.identity.summon_label()),
                 k,
             )
         } else {

@@ -192,6 +192,9 @@ pub const TRAY_ITEM: &str = "Client kickoff agenda";
 
 /// Fill an empty core with the demo data.
 pub fn seed(core: &Core) -> Result<(), String> {
+    if crate::real_demo::wanted() {
+        return crate::real_demo::seed(core);
+    }
     let existing = core.list_environments()?;
     for env in ["Work", "Personal"] {
         if !existing.iter().any(|e| e.name.eq_ignore_ascii_case(env)) {
@@ -210,7 +213,11 @@ pub fn seed(core: &Core) -> Result<(), String> {
         };
         core.set_appearance(OwnerKind::Environment, &work.id, &patch)?;
     }
-    let files = tempfile::tempdir().map_err(|e| format!("demo files: {e}"))?;
+    // Named like a demo folder, so a launch sweeps it if seeding is ever cut short.
+    let files = tempfile::Builder::new()
+        .prefix(&format!("{}files-", crate::launch::DEMO_PREFIX))
+        .tempdir()
+        .map_err(|e| format!("demo files: {e}"))?;
     for item in ITEMS {
         let id = match item.body {
             Body::Text(content_type, value) => {

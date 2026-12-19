@@ -33,7 +33,7 @@ use crate::state::AppState;
 /// The nudge is the board's to place ([`nudge::nudge`], in its notices).
 pub fn main_overlays(root: El, s: &AppState, cx: &mut Cx<AppState>) -> El {
     let fx = crate::ui::Fx::new(s, cx);
-    match commit::sheet(s, fx) {
+    match commit::sheet(s, fx, cx.window_size()) {
         Some([scrim, card]) => root.child(scrim).child(card),
         None => root,
     }
@@ -42,8 +42,12 @@ pub fn main_overlays(root: El, s: &AppState, cx: &mut Cx<AppState>) -> El {
 /// Copy shown in the panel, word for word.
 pub mod copy {
     pub const NOTHING_STAGED: &str = "Nothing staged";
-    pub const NOTHING_STAGED_HINT: &str =
-        "Drop text, files, images, or screenshots here \u{2014} or press \u{21e5} in \u{2325}Space.";
+    /// The empty Shelf's hint, naming this build's Summon hotkey (`summon`, "⌥Space").
+    pub fn nothing_staged_hint(summon: &str) -> String {
+        format!(
+            "Drop text, files, images, or screenshots here \u{2014} or press \u{21e5} in {summon}."
+        )
+    }
     pub const LANE_EMPTY: &str = "This lane is empty";
     pub const LANE_EMPTY_HINT: &str = "Drop here to fill this lane, or move items in.";
     pub const NO_SAVED: &str = "No saved items yet";

@@ -60,6 +60,8 @@ pub fn build(launch: Launch) -> App<AppState> {
         .on_quit_request_with_reason(quit_request)
         // Reopening (Finder, Spotlight, the Dock) brings the board back.
         .on_reopen(reopen)
+        // Rune ends the process without running destructors: drop the demo folder here.
+        .on_quit(|s: &mut AppState, _| drop(s.demo_dir.take()))
         // The board draws under a transparent titlebar, with the traffic lights where the Tauri
         // app put them; only `.window_drag()` strips move the window (M5).
         .chrome(rune::Chrome {

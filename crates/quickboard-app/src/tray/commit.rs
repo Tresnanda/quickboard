@@ -425,8 +425,8 @@ impl AppState {
 
 // --- View ----------------------------------------------------------------------------------
 
-/// The sheet over the main window, when open: the scrim and the card.
-pub fn sheet(s: &AppState, fx: Fx) -> Option<[El; 2]> {
+/// The sheet over the main window, when open: the scrim and the card. `window` caps its height.
+pub fn sheet(s: &AppState, fx: Fx, window: (f32, f32)) -> Option<[El; 2]> {
     let motion = fx.motion;
     let sheet = s.tray_ui.commit.as_ref().filter(|c| c.reveal >= 2)?;
     let pending = s.commit_pending();
@@ -455,6 +455,8 @@ pub fn sheet(s: &AppState, fx: Fx) -> Option<[El; 2]> {
         .label("Save to board")
         .w(t::WIDTH)
         .max_w_full()
+        .max_h(window.1 * t::MAX_H_FRAC)
+        .min_h(0.0)
         .padding(t::PAD + EDGE)
         .gap(t::GAP)
         .radius(radius::MODAL)
@@ -478,7 +480,7 @@ pub fn sheet(s: &AppState, fx: Fx) -> Option<[El; 2]> {
     let centre = col()
         .key("commit-centre")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .padding(24.0)
+        .padding(t::FRAME_PAD)
         .justify_center()
         .items_center()
         .hover_passes_below()
@@ -555,20 +557,8 @@ fn field(s: &AppState, sheet: &CommitSheet, f: Field, fx: Fx) -> El {
         Field::Environment => ("Environment", "commit-env", "Personal", &sheet.environment),
         Field::Category => ("Category", "commit-category", "Identity", &sheet.category),
     };
-    let input = text_input(edit, font(quickboard_theme::typography::role::INPUT))
-        .key(key)
-        .label(label)
-        .single_line()
-        .w_full()
-        .h(space::INPUT_HEIGHT)
-        .px(space::INPUT_PADDING_X)
-        .align_y(rune::Align::Center)
-        .radius(radius::PILL)
-        .fill(color(c::INPUT_BG))
-        .border(1.0, color(c::BORDER))
-        .color(color(c::INK))
-        .caret_color(color(c::INK))
-        .placeholder(placeholder, color(c::FAINTER))
+    // `.qb-input`, as `Combobox.tsx` draws it: the focus border and 3 pt ring included.
+    let input = crate::ui::input::text_field(edit, key, label, placeholder)
         .spellcheck(false)
         .autocorrect(false)
         .on_edit(move |s: &mut AppState| {
@@ -782,7 +772,13 @@ fn rows(s: &AppState, sheet: &CommitSheet, pending: &[&TrayEntry], motion: Motio
                 .child(skip),
         );
     }
-    inner_card(list.scroll(rune::ScrollSpec::default()).shrink().min_h(0.0))
+    // Clipped to its corners: rows scrolled under the card's rounded bottom edge stay inside it.
+    inner_card(
+        list.scroll(rune::ScrollSpec::default())
+            .shrink()
+            .min_h(0.0)
+            .clip_rounded(radius::INNER),
+    )
 }
 
 fn save_button(s: &AppState, sheet: &CommitSheet, active: usize, motion: Motion) -> El {
