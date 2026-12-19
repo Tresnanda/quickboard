@@ -230,6 +230,11 @@ pub mod sheet {
     use super::*;
 
     pub const WIDTH: f32 = 480.0;
+    /// At most this share of the window tall (`max-h-[88vh]`): the rows card scrolls, the
+    /// header, fields and button stay.
+    pub const MAX_H_FRAC: f32 = 0.88;
+    /// The centring frame's padding (`p-6`).
+    pub const FRAME_PAD: f32 = 24.0;
     pub const PAD: f32 = 8.0;
     pub const GAP: f32 = 8.0;
     pub const FILL: Rgba = Rgba::hex(0xe9e9ec);

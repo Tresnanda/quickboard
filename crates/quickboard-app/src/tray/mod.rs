@@ -33,7 +33,7 @@ use crate::state::AppState;
 /// The nudge is the board's to place ([`nudge::nudge`], in its notices).
 pub fn main_overlays(root: El, s: &AppState, cx: &mut Cx<AppState>) -> El {
     let fx = crate::ui::Fx::new(s, cx);
-    match commit::sheet(s, fx) {
+    match commit::sheet(s, fx, cx.window_size()) {
         Some([scrim, card]) => root.child(scrim).child(card),
         None => root,
     }

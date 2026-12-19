@@ -61,6 +61,8 @@ pub fn suggestions(
         .key(key.into())
         .role("listbox")
         .label("Suggestions")
+        // As wide as its field (`left-0 right-0`): the list is out of flow in the field's column.
+        .w_full()
         .min_w(160.0)
         .max_h(176.0)
         .padding(4.0)
@@ -68,7 +70,7 @@ pub fn suggestions(
         .fill(color(c::ELEV))
         .border_layout()
         .border(1.0, color(c::HAIR))
-        .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 5.0)
+        .anchored_fit(anchor.to_owned(), Side::Bottom, Align::Start, 5.0)
         // Over everything after it in the tree: anchored, it still painted in tree order, so the
         // commit sheet's staged-rows card covered the list hanging below the fields card.
         .raise()
