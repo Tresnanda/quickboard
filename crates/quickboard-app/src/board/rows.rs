@@ -343,7 +343,7 @@ fn row_actions(s: &AppState, fx: Fx, item: &Item, copied: bool) -> El {
 }
 
 /// The burst the row's star shows, if it was just pinned (BRD-51).
-fn sparks_for(s: &AppState, id: &str) -> Option<u64> {
+pub fn sparks_for(s: &AppState, id: &str) -> Option<u64> {
     s.ui.sparks
         .as_ref()
         .filter(|(i, _)| i == id)
@@ -352,12 +352,23 @@ fn sparks_for(s: &AppState, id: &str) -> Option<u64> {
 
 /// Copy ↔ Check (`CopyCheck.tsx`, BRD-48): the glyphs cross in the same box, each scaling from
 /// .25 (Rune stops at .5), fading and blurring 4 pt, on a 0.3 s critically damped spring.
-pub fn copy_check(fx: Fx, copied: bool, (size, stroke): (f32, f32)) -> El {
+pub fn copy_check(fx: Fx, copied: bool, size: (f32, f32)) -> El {
+    copy_check_in(fx, copied, size, (c::MUTED, ink::COPIED))
+}
+
+/// [`copy_check`] in other inks: `(copy, check)` (the detail's Copy button draws both in its
+/// label's ink, SHT-13).
+pub fn copy_check_in(
+    fx: Fx,
+    copied: bool,
+    (size, stroke): (f32, f32),
+    (copy_ink, check_ink): (quickboard_theme::Rgba, quickboard_theme::Rgba),
+) -> El {
     let part = fx.part("BRD-48", 0);
     let (glyph, ink_c) = if copied {
-        (Icon::Check, ink::COPIED)
+        (Icon::Check, check_ink)
     } else {
-        (Icon::Copy, c::MUTED)
+        (Icon::Copy, copy_ink)
     };
     el().size(size, size).child(
         row()

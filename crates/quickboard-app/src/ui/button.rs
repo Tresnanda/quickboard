@@ -43,6 +43,7 @@ pub struct Button {
     key: String,
     label: String,
     icon: Option<(Icon, (f32, f32))>,
+    glyph: Option<Box<dyn FnOnce(Rgba) -> El>>,
     variant: Variant,
     height: f32,
     radius: f32,
@@ -58,6 +59,7 @@ impl Button {
             key: key.into(),
             label: label.into(),
             icon: None,
+            glyph: None,
             variant: Variant::Ink,
             height: b::SAVE_H,
             radius: b::SAVE_RADIUS,
@@ -88,6 +90,13 @@ impl Button {
     /// A leading icon at `(size, lucide stroke)`.
     pub fn icon(mut self, i: Icon, size: (f32, f32)) -> Button {
         self.icon = Some((i, size));
+        self
+    }
+
+    /// A leading glyph built in the button's ink, in place of [`Button::icon`] (the detail's
+    /// Copy ↔ Check cross-fade, SHT-13).
+    pub fn glyph(mut self, g: impl FnOnce(Rgba) -> El + 'static) -> Button {
+        self.glyph = Some(Box::new(g));
         self
     }
 
@@ -132,7 +141,9 @@ impl Button {
                 .border(1.0, color(quickboard_theme::board::ink::DANGER_SOFT_BORDER)),
             Variant::DangerGhost => fx.hover_fill(e, literal::DANGER.with_alpha(0.07)),
         };
-        if let Some((i, (size, stroke))) = self.icon {
+        if let Some(g) = self.glyph {
+            e = e.child(g(ink));
+        } else if let Some((i, (size, stroke))) = self.icon {
             e = e.child(glyph(i, size, stroke, ink));
         }
         e = e.child(
