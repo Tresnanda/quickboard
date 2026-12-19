@@ -1,9 +1,19 @@
 # Releasing Quickboard (in-app auto-update)
 
-Quickboard self-updates: on launch it checks this repo's **latest GitHub Release**
-for a `latest.json` feed and, if a newer signed build exists, offers "Install &
-restart" (banner + Settings → Updates). Publishing is manual — you build and upload;
-users' apps pick it up on their next launch.
+Quickboard self-updates from this repo's **latest GitHub Release**. Publishing is
+manual — you build and upload; users' apps pick it up on their next launch.
+
+There are two apps and two updaters:
+
+| Versions | App | Script | Feed asset the installed app reads |
+|---|---|---|---|
+| v0.x (up to v0.3.x) | Tauri + React (`src-tauri/`, `src/`) | `scripts/release.sh` | `latest.json` (Tauri updater, minisign) |
+| **v1.0.0**, the cutover | Rune (`crates/quickboard-app`, `--features production`) | `scripts/release-rune.sh --bridge` | both: `latest.json` moves v0.x installs to 1.0.0; `quickboard-update.json` for later |
+| v1.0.1 and later | Rune | `scripts/release-rune.sh` | `quickboard-update.json` (Rune updater, Ed25519) |
+
+The sections from here to "v1.0.0: the cutover to the Rune app" are the Tauri app's
+(v0.x) process. Once v1.0.0 has shipped, follow "Releasing the Rune app (v1.0.0 and
+later)".
 
 ## One-time setup (already done)
 
@@ -100,7 +110,7 @@ new signer once. Expect, on each Mac that updates from v0.2.x:
 Later releases signed by the same team should update silently; re-verify that at
 v0.3.0 → v0.3.1. The release notes in `docs/release-notes/v0.3.0.md` tell users this.
 
-## Gotchas
+## Gotchas (Tauri app, v0.x)
 
 - **First updater-enabled build must be installed manually.** The current prod app
   (v0.1.0, no updater) can't auto-update *to* the first updater build — drag that
@@ -114,3 +124,115 @@ v0.3.0 → v0.3.1. The release notes in `docs/release-notes/v0.3.0.md` tell user
   fine (already approved). Distributing to others cleanly needs an Apple Developer
   cert + notarization (`bundle.macOS.signingIdentity` + notarization env), otherwise
   they hit "unidentified developer" on first launch.
+
+## v1.0.0: the cutover to the Rune app
+
+v1.0.0 is the Rune app with the Tauri app's exact identity (bundle id, executable
+`quickboard`, data folder, keychain entry `quickboard`/`dek`, hotkeys, signing team), so an
+install updated from v0.2.5 or v0.3.0 keeps its data, key and permissions. It reaches those
+installs through the **Tauri** updater: the release also carries a `latest.json` whose
+`darwin-aarch64` entry points at `quickboard.app.tar.gz`, the Rune `.app` packed the way the
+Tauri updater unpacks it and signed with the existing updater key. Tauri's updater then
+installs the Rune app over the old one and relaunches it (proven in M0b test 6).
+
+The full runbook, with the evidence behind every identity choice and the local install test
+from v0.3.0 (a throwaway macOS user, throwaway keys, a localhost Tauri feed and a test GitHub
+repository for the Rune feed), is **[docs/m7-cutover.md](m7-cutover.md)**. In short:
+
+1. **Before:** v0.3.0 is out and has run once on every Mac that will take v1.0.0 (it imports
+   the old localStorage into core; the Rune app can't read WebKit storage).
+2. **Test locally first** with throwaway keys (m7-cutover.md step 3).
+3. **Make the Rune update key once:** `./scripts/rune-update-keygen.sh` → private seed in
+   `~/.quickboard/rune-update.key` (0600; **back it up, never commit it**), public key printed
+   and written to `crates/quickboard-app/bundle/rune-update.pub` — **commit that file**. It
+   refuses to overwrite an existing key: every installed app trusts the public half, and a new
+   key would strand them.
+4. **Build:** `crates/quickboard-app/Cargo.toml` at `1.0.0`, then
+   ```sh
+   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD='…'   # the Tauri updater key's password
+   export QB_TEAM_ID='…'                            # the Apple Development identity's team
+   ./scripts/release-rune.sh --bridge               # build, sign, verify, assemble release/rune/
+   ```
+5. **Publish on the owner's go:** `./scripts/release-rune.sh --bridge --publish`.
+
+What `release-rune.sh --bridge` produces in `release/rune/` (gitignored):
+
+| Asset | For |
+|---|---|
+| `latest.json` | v0.x installs (Tauri updater): version 1.0.0, `darwin-aarch64` → the tarball, minisign signature inline |
+| `quickboard.app.tar.gz` (+ `.sig`) | the Tauri updater's payload: one top folder `quickboard.app/`, no xattrs or `._*` files |
+| `quickboard-update.json` | the Rune updater's signed manifest (read by v1.0.0+) |
+| `quickboard_1.0.0_aarch64.app.zip` | the Rune updater's payload |
+| `quickboard_1.0.0_aarch64.dmg` | fresh installs |
+
+The script refuses to run, or stops before anything is assembled, on: versions that disagree
+(`crates/quickboard-app/Cargo.toml` vs `Cargo.lock`); a bridge that isn't newer than the Tauri
+app's version, or 1.0.0 without `--bridge`; a missing Tauri key or an **empty
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`**; a **missing Rune update key**, or a committed public key
+that doesn't match it; no unique Apple Development identity, or no `QB_TEAM_ID`; a bundle whose
+id, executable, version or icon isn't the Tauri app's; an unsigned, ad-hoc, wrongly signed,
+wrong-team or non-hardened-runtime app (`codesign --verify --deep --strict` first); and assets
+that don't verify the way the updaters will read them (`tests/release_check.rs`: the bridge
+with `minisign-verify` and the updater key from `src-tauri/tauri.conf.json`, the manifest with
+the app's own feed and the committed Rune key).
+
+`./scripts/release-rune.sh --dry-run --bridge` runs the whole thing on any OS without signing
+(throwaway keys made in the output folder; never reads the real ones; never publishes).
+
+## Releasing the Rune app (v1.0.0 and later)
+
+The steady state once v1.0.0 has shipped. The Tauri app, `latest.json` and the JS toolchain
+are gone after the cutover (m7-cutover.md step 7).
+
+### How the Rune app updates
+
+- On launch, once its data is open, the app checks quietly; Settings → Updates checks on
+  demand. A newer release shows the board's update banner ("Version x is ready") and
+  "Install & restart" in Settings. Nothing installs without a click.
+- The feed is `https://github.com/Tresnanda/quickboard/releases/latest/download/quickboard-update.json`:
+  a `schema: 1` manifest (app `quickboard`, artifact `desktop`, channel `stable`) with one
+  `darwin-aarch64` target, Ed25519-signed by the Rune update key.
+- The app accepts it only if: the signature verifies against the public key compiled in from
+  `crates/quickboard-app/bundle/rune-update.pub`; its `sequence` is higher than any it has
+  seen (`MAJOR·10⁶ + MINOR·10³ + PATCH`); the downloaded zip has the manifest's size and
+  SHA-256; and the `.app` inside is signed by the Apple Development team the app was built
+  with (`QB_TEAM_ID`), with bundle id `tech.treshnanda.quickboard` and the offered version.
+- After the download it quits; Rune's update supervisor (the same binary, run with
+  `--apply-update`) swaps the bundle in place and relaunches it.
+
+### One-time setup (on the release Mac)
+
+- The Apple Development identity, as above ("Code signing"), and its team in `QB_TEAM_ID`.
+- `~/.quickboard/rune-update.key` from `scripts/rune-update-keygen.sh`, backed up in the
+  owner's password manager. **If it's lost, installed apps can't be updated** (they only
+  trust its public key): ship a build with a new key as a `.dmg` everyone installs by hand.
+- Rust, and the Rune tools the scripts install on first use from the Rune rev the app pins
+  (`target/rune-tools/bin/rune`, `rune-update-sign`).
+
+### Cut a release
+
+1. Bump `version` in `crates/quickboard-app/Cargo.toml`, then `cargo check` so `Cargo.lock`
+   follows. The app offers only a higher SemVer; the script refuses a mismatch.
+2. Write `docs/release-notes/v<version>.md` (the manifest and the GitHub Release use it).
+3. Build, sign, verify and publish:
+   ```sh
+   export QB_TEAM_ID='…'
+   ./scripts/release-rune.sh            # build + assemble release/rune/
+   ./scripts/release-rune.sh --publish  # build + create the GitHub Release (Latest) via gh
+   ```
+   Without `--publish`, create Release `v<version>`, mark it **Latest**, and upload
+   `quickboard-update.json`, `quickboard_<v>_aarch64.app.zip` and the `.dmg`.
+
+### Gotchas (Rune app)
+
+- **Never name the Rune manifest `latest.json`.** That's the Tauri updater's feed; v0.x
+  installs read it until they're on v1.0.0.
+- **Mark the release Latest** (`releases/latest/download/…` skips drafts and pre-releases).
+- **Same team, always.** A build signed by another team fails the app's update check and makes
+  every Mac re-prompt for the keychain and re-grant Accessibility.
+- **Apple Silicon only.** The script refuses other Macs; the manifest lists `darwin-aarch64`.
+- **Testing a feed:** `QB_RELEASE_REPO=owner/repo` points the assets at a public test
+  repository and `QB_UPDATE_REPO=owner/repo` points an app at it (m7-cutover.md step 3).
+  Signatures are still required.
+- **Gatekeeper.** Still not notarized: a fresh install from the `.dmg` shows "unidentified
+  developer" once. Updates aren't affected.
