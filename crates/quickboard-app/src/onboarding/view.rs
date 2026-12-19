@@ -985,8 +985,11 @@ impl Builder<'_> {
         let o = &self.s.onboarding;
         let hit = o.summoned;
         let name = o.saved.as_ref().map(|(n, _)| n.clone()).unwrap_or_default();
+        let keys = self.s.launch.identity.summon_keys();
+        let caps: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let hotkey = keys.concat();
         let mut out = vec![
-            self.rise(self.keycaps(&["\u{2325}", "Space"], hit), 0),
+            self.rise(self.keycaps(&caps, hit), 0),
             self.rise(
                 self.swap_headline(
                     "onb-summon-title",
@@ -1002,9 +1005,7 @@ impl Builder<'_> {
                     &if hit {
                         "Summoned from anywhere, dropped right where you need it.".to_owned()
                     } else {
-                        format!(
-                            "Press \u{2325}Space anywhere and \u{201c}{name}\u{201d} will appear."
-                        )
+                        format!("Press {hotkey} anywhere and \u{201c}{name}\u{201d} will appear.")
                     },
                     tx_::SUBTITLE_RELAXED,
                     Some(t::SUBTITLE_MAX_W),
@@ -1095,8 +1096,14 @@ impl Builder<'_> {
     fn tray(&self) -> Vec<El> {
         let o = &self.s.onboarding;
         let hit = o.tray_shown;
+        let keys = self.s.launch.identity.tray_keys();
+        let caps: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let waiting = format!(
+            "A staging area for things on the move. Press {} and it appears beside your work.",
+            keys.concat()
+        );
         let mut out = vec![
-            self.rise(self.keycaps(&["\u{2325}", "\u{21e7}", "Space"], hit), 0),
+            self.rise(self.keycaps(&caps, hit), 0),
             self.rise(
                 self.swap_headline(
                     "onb-tray-title",
@@ -1117,8 +1124,7 @@ impl Builder<'_> {
                         "It floats beside your work. Drop in files and images, sort them into \
                          lanes, then send a whole lane to your board in one step."
                     } else {
-                        "A staging area for things on the move. Press \u{2325}\u{21e7}Space and \
-                         it appears beside your work."
+                        &waiting
                     },
                     tx_::SUBTITLE_RELAXED,
                     Some(t::SUBTITLE_MAX_W),
@@ -1482,7 +1488,10 @@ impl Builder<'_> {
             self.rise(
                 self.para(
                     "onb-finish-sub",
-                    "Save anything, then summon it anywhere with \u{2325}Space.",
+                    &format!(
+                        "Save anything, then summon it anywhere with {}.",
+                        self.s.launch.identity.summon_label()
+                    ),
                     tx_::TAGLINE.leading(quickboard_theme::typography::LINE_HEIGHT_RELAXED),
                     Some(t::TAGLINE_MAX_W),
                 )

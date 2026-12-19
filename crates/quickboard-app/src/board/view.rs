@@ -808,7 +808,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
         .key("tray-button")
         .role("button")
         .label("Show tray")
-        .help("Show tray (\u{2325}\u{21e7}Space)")
+        .help(format!("Show tray ({})", s.launch.identity.tray_label()))
         .focusable(true)
         .press_on_return()
         .h(h::CONTROL_H)
