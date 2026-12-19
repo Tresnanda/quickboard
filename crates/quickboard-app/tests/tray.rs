@@ -658,5 +658,8 @@ fn the_category_suggestions_draw_over_the_staged_rows() {
             (x + w).min(l[0] + l[2]) > x.max(l[0]) && (y + h).min(l[1] + l[3]) > y.max(l[1])
         })
         .collect();
-    assert!(covering.is_empty(), "drawn over the suggestions: {covering:?}");
+    assert!(
+        covering.is_empty(),
+        "drawn over the suggestions: {covering:?}"
+    );
 }
