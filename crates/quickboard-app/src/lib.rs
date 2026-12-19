@@ -19,6 +19,7 @@ pub mod core_link;
 pub mod cutover;
 pub mod demo;
 pub mod identity;
+pub mod images;
 pub mod import;
 pub mod keys;
 pub mod launch;

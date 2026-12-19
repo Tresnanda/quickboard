@@ -599,7 +599,12 @@ fn customize(s: &AppState, item: &Item, fx: Fx) -> El {
 
 /// The full photo over the detail card (card on card).
 fn photo_preview(img: &rune::Image, item: &Item, fx: Fx, window: (f32, f32)) -> Vec<El> {
-    let [iw, ih] = img.size().unwrap_or([1, 1]);
+    // The photo's own size: it decodes no bigger than this preview draws it (`covers`).
+    let [iw, ih] = img
+        .intrinsic_size()
+        .map(|[w, h]| [w.round() as u32, h.round() as u32])
+        .or(img.size())
+        .unwrap_or([1, 1]);
     let max_w = (window.0 - 2.0 * m::MARGIN).clamp(0.0, 720.0);
     let max_h = (window.1 * 0.8).max(0.0);
     let scale = (max_w / iw.max(1) as f32)

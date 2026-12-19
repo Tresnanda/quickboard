@@ -253,12 +253,13 @@ fn board_focus(s: &mut AppState, focused: bool, _tx: &mut Tx) {
     }
 }
 
-/// Runs once before the first frame, in every mode (desktop and headless): start the thumbnail
-/// decoder and start opening core.
+/// Runs once before the first frame, in every mode (desktop and headless): start the picture
+/// decoders on one queue and start opening core.
 fn setup(s: &mut AppState, waker: Waker) {
-    s.tray_ui.thumbs.start(waker.clone());
-    s.thumbs.start(waker.clone());
-    s.ui.covers.start(waker);
+    let images = crate::images::ImageQueue::default();
+    s.tray_ui.thumbs.start(waker.clone(), images.clone());
+    s.thumbs.start(waker.clone(), images.clone());
+    s.ui.covers.start(waker, images);
     if !s.core_started {
         s.core_started = true;
         crate::core_link::start(s.handle.clone(), Arc::clone(&s.launch));
