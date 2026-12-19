@@ -10,6 +10,7 @@ use quickboard_core::{Core, OpenError, Paths};
 use crate::identity::Identity;
 use crate::keys::{CredentialKeys, MemoryKeys};
 use crate::platform::Platform;
+use crate::settings::updates::{StubUpdater, Updater};
 
 /// Where core's data and key come from.
 #[derive(Clone)]
@@ -38,6 +39,17 @@ pub struct Launch {
     pub demo_seed: bool,
     /// Stand-ins for what Linux can't report, so demo runs and tests can show the banners.
     pub demo_flags: DemoFlags,
+    /// Start in the menu bar: no board window and (macOS) no Dock icon, as a login launch does
+    /// (`--hidden`, the Tauri app's flag).
+    pub hidden: bool,
+    /// Checks for and installs updates ([`StubUpdater`] unless `main` gives the Rune updater).
+    pub updater: Arc<dyn Updater>,
+    /// Check for an update quietly once core has opened (production runs).
+    pub check_updates_at_launch: bool,
+    /// Run the one-time cutover from the Tauri app ([`crate::cutover`]) under this home folder
+    /// once core has opened, if the identity replaces the Tauri app. `None`: never (dogfood,
+    /// demo, most tests).
+    pub cutover_home: Option<PathBuf>,
 }
 
 /// Overrides for platform state the board's banners read (`--demo` and tests only).
@@ -73,6 +85,10 @@ impl Launch {
             menu_bar: true,
             demo_seed: true,
             demo_flags: DemoFlags::default(),
+            hidden: false,
+            updater: Arc::new(StubUpdater),
+            check_updates_at_launch: false,
+            cutover_home: None,
         }
     }
 

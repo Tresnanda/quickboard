@@ -1,7 +1,7 @@
 [package]
 name = "quickboard-app"
-version = "0.1.0"
-description = "Quickboard's native app on Rune: three windows over one quickboard-core (M2 shell, M3 Summon)."
+version = "1.0.0"
+description = "Quickboard's native app on Rune: three windows over one quickboard-core."
 edition = "2021"
 publish = false
 
@@ -14,6 +14,12 @@ path = "src/main.rs"
 name = "quickboard_app"
 path = "src/lib.rs"
 
+[features]
+# The v1.0.0 release build: the Tauri app's bundle id, data folder, keychain entry and hotkeys
+# (`identity::PRODUCTION`), the Rune updater, and the one-time cutover from the Tauri app.
+# Without it the build is the dogfood app (ADR 0003).
+production = []
+
 # Every Rune line lives in this crate (ADR 0002). Rune is pinned to the exact rev M0b tested on the
 # Mac; every Rune crate used must share this URL and rev. Bump on purpose (spec #7).
 # Every other version is exact-pinned per the supply-chain rules.
@@ -22,6 +28,9 @@ path = "src/lib.rs"
 rune = { git = "https://github.com/anomalyco/rune", rev = "0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d", features = ["jpeg-encode"] }
 quickboard-core = { path = "../quickboard-core" }
 quickboard-theme = { path = "../quickboard-theme" }
+# Updates after v1.0.0 (M7): Ed25519-signed manifests from GitHub Releases, verified download,
+# and the macOS `.app` swap and relaunch. Same repo and rev as `rune`.
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d", default-features = false, features = ["in-app", "net", "tar-zst", "ed25519"] }
 
 # The DEK is stored base64 in the credential store, the same text the Tauri app's keyring entry
 # holds, so the dogfood import copies it byte for byte.
@@ -36,6 +45,13 @@ tempfile = "=3.27.0"
 # The board's greeting needs the local hour (`localtime_r`); already in the lockfile via Rune.
 libc = "=0.2.191"
 
+[dev-dependencies]
+# The update tests sign a manifest with a throwaway key, as the release script does.
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "0a177b4b2ce05ecce3e2dc8b44e55c70a87e6e9d", default-features = false, features = ["in-app", "net", "tar-zst", "ed25519", "manifest-sign"] }
+# `tests/release_check.rs` verifies the bridge's signature exactly as the Tauri updater does: the
+# same crate and version `tauri-plugin-updater` 2.10.1 locks.
+minisign-verify = "=0.2.5"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Touch ID via LocalAuthentication (ADR 0001), the approach the Tauri app's `confidential.rs`
 # uses. Works unsigned, needs no keychain entitlement.
@@ -44,3 +60,26 @@ robius-authentication = "=0.1.1"
 # synthetic ⌘V (CGEvent). Same versions the Tauri app already locks.
 objc2-app-kit = "=0.3.2"
 core-graphics = "=0.25.0"
+
+# `rune bundle -p quickboard-app` builds the production `.app` (M7, `scripts/release-rune.sh`).
+# Every value matches the Tauri app's bundle (`src-tauri/tauri.conf.json`, `src-tauri/Info.plist`)
+# so the update keeps the same identity. The version is this crate's. Signing comes from the
+# environment (`APPLE_SIGN_IDENTITY`), never from here; the release script signs.
+[package.metadata.rune.bundle]
+bin = "quickboard"
+name = "quickboard"
+id = "tech.treshnanda.quickboard"
+features = ["production"]
+category = "public.app-category.productivity"
+copyright = "Copyright © 2026 Treshnanda. All rights reserved."
+# Rune's floor (SMAppService needs macOS 13); the Tauri app declared 10.13, and every Apple
+# Silicon Mac runs 11 or later.
+min_macos = "13.0"
+icon = "bundle/macos/icon.icns"
+# The Liquid Glass icon (macOS 26), compiled from the same `.icon` as the Tauri app's.
+resources = ["bundle/macos/Assets.car:Assets.car"]
+formats = ["app"]
+
+# `rune bundle` writes these as extra Info.plist strings.
+[package.metadata.rune.bundle.usage]
+CFBundleIconName = "logo_glass"

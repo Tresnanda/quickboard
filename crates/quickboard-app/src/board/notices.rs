@@ -202,9 +202,7 @@ fn update_banner(u: &Update, fx: Fx) -> El {
                 quickboard_theme::radius::FULL,
                 fx,
             )
-            .on_press(|s: &mut AppState| {
-                s.ui.update = Update::Downloading(update_version(&s.ui.update), 0.0)
-            }),
+            .on_press(|s: &mut AppState| s.install_update()),
         );
     }
     if !matches!(u, Update::Downloading(..) | Update::Ready) {
@@ -213,13 +211,6 @@ fn update_banner(u: &Update, fx: Fx) -> El {
         }));
     }
     enter(with_shadow(e, t::BANNER), fx, "BRD-04")
-}
-
-fn update_version(u: &Update) -> String {
-    match u {
-        Update::Available(v) | Update::Downloading(v, _) => v.clone(),
-        _ => String::new(),
-    }
 }
 
 fn notice_shell(key: &str, label: &str) -> El {

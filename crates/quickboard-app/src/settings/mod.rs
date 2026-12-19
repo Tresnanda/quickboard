@@ -212,8 +212,9 @@ impl AppState {
         let before = self.launch_at_login;
         self.launch_at_login = Some(on);
         let handle = self.handle.clone();
+        let identity = self.launch.identity;
         let spawned = rune::task::spawn("quickboard-login-item", move || {
-            let result = rune::login_item::set_enabled(on);
+            let result = crate::login::set_enabled(&identity, on);
             handle.update(move |s, _| match result {
                 Ok(status) => s.launch_at_login = Some(status.is_enabled()),
                 Err(_) => s.launch_at_login = before,
@@ -559,12 +560,11 @@ impl AppState {
         let handle = self.handle.clone();
         let _ = rune::task::spawn("quickboard-update-check", move || {
             let found = updater.check();
-            handle.update(move |s, _| {
-                s.settings_ui.update = match found {
-                    Ok(UpdateCheck::UpToDate) => UpdateState::UpToDate,
-                    Ok(UpdateCheck::Available { version }) => UpdateState::Available { version },
-                    Err(e) => UpdateState::Error(e),
-                }
+            handle.update(move |s, _| match found {
+                Ok(UpdateCheck::UpToDate) => s.settings_ui.update = UpdateState::UpToDate,
+                // The board's banner offers it too.
+                Ok(UpdateCheck::Available { version }) => s.update_found(version),
+                Err(e) => s.settings_ui.update = UpdateState::Error(e),
             });
         });
     }

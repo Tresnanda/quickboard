@@ -255,10 +255,19 @@ pub struct AppState {
     pub ui: crate::board::BoardUi,
     /// Toasts in the main window.
     pub toasts: crate::ui::toast::Toasts,
+    /// The launch's quiet update check ran ([`crate::update_flow`]).
+    pub update_checked_at_launch: bool,
+    /// The Tauri cutover started this run, and what it did once it finished.
+    pub cutover_started: bool,
+    pub cutover: Option<crate::cutover::Outcome>,
 }
 
 impl AppState {
     pub fn new(handle: AppHandle<AppState>, panels: Panels, launch: Arc<Launch>) -> Self {
+        let settings_ui = crate::settings::SettingsUi {
+            updater: Arc::clone(&launch.updater),
+            ..Default::default()
+        };
         AppState {
             handle,
             panels,
@@ -281,12 +290,15 @@ impl AppState {
             launch_at_login: None,
             menu_bar: None,
             demo_dir: None,
-            settings_ui: crate::settings::SettingsUi::default(),
+            settings_ui,
             onboarding: crate::onboarding::Onboarding::default(),
             recovery: crate::recovery::RecoveryUi::default(),
             tray_ui: crate::tray::TrayUi::default(),
             ui: crate::board::BoardUi::default(),
             toasts: crate::ui::toast::Toasts::default(),
+            update_checked_at_launch: false,
+            cutover_started: false,
+            cutover: None,
         }
     }
 
@@ -309,6 +321,7 @@ impl AppState {
         self.boot = Boot::Ready;
         self.demo_dir = demo_dir;
         self.board_changed();
+        self.after_core_ready();
     }
 
     /// A refetch after core events landed.
@@ -400,11 +413,18 @@ impl AppState {
         self.tray_open = false;
     }
 
-    /// Bring the main board forward (menu: Open Quickboard).
+    /// Bring the main board forward (menu: Open Quickboard), with its Dock icon (macOS).
     pub fn open_board(&mut self, page: Page) {
         self.page = page;
+        self.handle.set_dock_icon(true);
         self.handle.open();
         self.handle.focus();
+    }
+
+    /// ⌘Q: hide the board and the Dock icon; Summon, the Tray and the menu-bar icon stay.
+    pub fn hide_to_menu_bar(&mut self) {
+        self.handle.hide();
+        self.handle.set_dock_icon(false);
     }
 
     // --- Launch at login --------------------------------------------------
@@ -412,8 +432,9 @@ impl AppState {
     /// Read whether launching at login is on (off the UI thread: it may ask an OS daemon).
     pub fn read_launch_at_login(&self) {
         let handle = self.handle.clone();
+        let identity = self.launch.identity;
         let _ = rune::task::spawn("quickboard-login-item", move || {
-            let on = rune::login_item::status().is_enabled();
+            let on = crate::login::status(&identity).is_enabled();
             handle.update(move |s, _| s.login_item_known(on));
         });
     }
@@ -422,8 +443,9 @@ impl AppState {
     /// it on.
     pub fn set_launch_at_login(&mut self, on: bool) {
         let handle = self.handle.clone();
+        let identity = self.launch.identity;
         let spawned = rune::task::spawn("quickboard-login-item", move || {
-            let result = rune::login_item::set_enabled(on);
+            let result = crate::login::set_enabled(&identity, on);
             handle.update(move |s, _| match result {
                 Ok(status) => s.login_item_known(status.is_enabled()),
                 Err(e) => s.status = Some(format!("Couldn't change Open at Login: {e}")),

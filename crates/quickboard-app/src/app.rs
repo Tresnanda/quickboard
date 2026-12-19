@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use rune::{App, AppSpec, KeyEvent, SharedWindowSpec, Tx, Waker, WindowOptions};
+use rune::{
+    App, AppSpec, KeyEvent, QuitReason, QuitResponse, SharedWindowSpec, Tx, Waker, WindowOptions,
+};
 
 use crate::launch::Launch;
 use crate::state::{AppState, Page, Panels, SUMMON, TRAY};
@@ -43,9 +45,18 @@ pub fn build(launch: Launch) -> App<AppState> {
         ),
         ..AppSpec::without_init(identity.name, BOARD_SIZE, main_view)
     };
-    let mut app = App::new(spec)
+    let mut app = App::new(spec);
+    if launch.hidden {
+        // A login launch (`--hidden`): the board waits in the menu bar until it's opened.
+        app = app.window_options(WindowOptions::default().visible(false));
+    }
+    let mut app = app
         // Closing the board hides it; the menu-bar icon and the panels keep the app running.
         .keep_running()
+        // ⌘Q hides the board and the Dock icon, like the Tauri app; the menu's Quit quits.
+        .on_quit_request_with_reason(quit_request)
+        // Reopening (Finder, Spotlight, the Dock) brings the board back.
+        .on_reopen(reopen)
         // The board draws under a transparent titlebar, with the traffic lights where the Tauri
         // app put them; only `.window_drag()` strips move the window (M5).
         .chrome(rune::Chrome {
@@ -87,20 +98,49 @@ pub fn build(launch: Launch) -> App<AppState> {
     let handle = app.handle();
     let panels = Panels { summon, tray };
     let state_launch = Arc::clone(&launch);
-    let mut app = app.init(move || AppState::new(handle, panels, state_launch));
-    if launch.menu_bar {
-        let handle = app.handle();
-        app = app.on_ready(
-            move |_| match crate::menu_bar::create(handle.clone(), identity.name) {
+    let app = app.init(move || AppState::new(handle, panels, state_launch));
+    let handle = app.handle();
+    let menu_bar = launch.menu_bar;
+    let hidden = launch.hidden;
+    app.on_ready(move |_| {
+        // A relaunch after an update reports in to the supervisor that started it.
+        rune::handoff::signal_ready();
+        if hidden {
+            // macOS: menu bar only (accessory) until the board opens, like the Tauri app.
+            handle.set_dock_icon(false);
+        }
+        if menu_bar {
+            match crate::menu_bar::create(handle.clone(), identity.name) {
                 Ok(tray) => handle.update(move |s, _| {
                     s.menu_bar = Some(tray);
                     s.read_launch_at_login();
                 }),
                 Err(e) => eprintln!("quickboard: menu-bar icon: {e}"),
-            },
-        );
+            }
+        }
+    })
+}
+
+/// ⌘Q (a person's quit) hides the board and the Dock icon and keeps the app in the menu bar,
+/// as the Tauri app's "Quit" menu item did. The menu bar's Quit, an update's relaunch and a
+/// logout quit for real (the first two through `AppHandle::quit`, which skips this hook).
+fn quit_request(s: &mut AppState, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
+    if reason != QuitReason::User {
+        return QuitResponse::Quit;
     }
-    app
+    s.hide_to_menu_bar();
+    tx.cancel_quit();
+    QuitResponse::Defer
+}
+
+/// The app was opened again while it runs: with nothing on screen, show the board (and the
+/// Dock icon).
+fn reopen(s: &mut AppState, has_visible_windows: bool, _tx: &mut Tx) -> bool {
+    if has_visible_windows {
+        return false;
+    }
+    s.open_board(s.page);
+    true
 }
 
 /// The Summon hotkey's handler (⌥Space; ⌃⌥Space in dogfood).

@@ -77,7 +77,8 @@ fn every_setting_persists_in_core_and_survives_a_reopen() {
         // Launch at login (Rune's in-memory login item in headless runs).
         tap(&mut rt, "launch-at-login");
         wait_for(&mut rt, "login item", |s| s.launch_at_login == Some(true));
-        assert!(rune::login_item::status().is_enabled());
+        let dogfood = quickboard_app::identity::DOGFOOD;
+        assert!(quickboard_app::login::status(&dogfood).is_enabled());
 
         wait_core(&mut rt, "settings to reach core", |c| {
             let s = c.settings().unwrap();
@@ -93,7 +94,7 @@ fn every_setting_persists_in_core_and_survives_a_reopen() {
         assert!(core(&rt).clipboard_history_enabled());
         assert_eq!(switch_on(&rt, "Confirm before deleting"), Some(false));
         assert_eq!(switch_on(&rt, "Reduce motion"), Some(true));
-        rune::login_item::set_enabled(false).unwrap();
+        quickboard_app::login::set_enabled(&dogfood, false).unwrap();
     }
     // Reopen on the same folder: Settings shows what core kept.
     let mut rt = on_folder(dir.path(), &keys, &fakes);

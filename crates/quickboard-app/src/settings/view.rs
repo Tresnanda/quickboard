@@ -679,6 +679,10 @@ impl View<'_> {
         let u = &self.s.settings_ui.update;
         let version = self.s.settings_ui.updater.version();
         let checking = *u == UpdateState::Checking;
+        let installing = matches!(
+            self.s.ui.update,
+            crate::board::Update::Downloading(..) | crate::board::Update::Ready
+        );
         let (is, istroke) = t::icon::SMALL;
         let lead = if checking {
             spinner(is, istroke, c::INK)
@@ -732,9 +736,9 @@ impl View<'_> {
                     Look::Ink,
                     Some(icon(Icon::ArrowUpCircle, 14.0, 2.0, c::ELEV)),
                     button::row_text("Install & restart", Look::Ink),
-                    true,
+                    installing,
                     self.feel(),
-                    handler(|_, _| {}),
+                    handler(|s, _| s.install_update()),
                 ),
             )),
             UpdateState::Idle | UpdateState::Checking => {}

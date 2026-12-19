@@ -8,16 +8,21 @@
 //! - [`app::build`] makes the `rune::App`; `main` runs it, tests drive it headless.
 //! - [`core_link`] opens core off the UI thread and feeds its change events into [`state`].
 //! - [`platform`] and [`keys`] implement core's platform traits.
-//! - [`identity`] is the dogfood identity (ADR 0003); [`import`] copies real data into it.
+//! - [`identity`] picks dogfood (ADR 0003) or production (`--features production`, v1.0.0);
+//!   [`import`] copies real data into dogfood; [`login`] is "Open at Login".
+//! - [`updater`] and [`update_flow`] update the production app after v1.0.0; [`cutover`] is its
+//!   one-time move off the Tauri app.
 
 pub mod app;
 pub mod board;
 pub mod core_link;
+pub mod cutover;
 pub mod demo;
 pub mod identity;
 pub mod import;
 pub mod keys;
 pub mod launch;
+pub mod login;
 pub mod main_window;
 pub mod menu_bar;
 pub mod motion;
@@ -33,4 +38,6 @@ pub mod summon;
 pub mod thumbs;
 pub mod tray;
 pub mod ui;
+pub mod update_flow;
+pub mod updater;
 pub mod views;

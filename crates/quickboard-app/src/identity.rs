@@ -1,10 +1,19 @@
 //! Who this build is: bundle id, data folder, keychain service and hotkeys.
 //!
-//! The default (and for now only) build of this crate is the **dogfood** app (ADR 0003): it runs
-//! beside the installed Quickboard without touching its data, keychain entry or hotkeys. The only
-//! code that may read the real `quickboard` keychain service is the owner-run `--import-from`
-//! dev command ([`crate::import`]). M7 adds the production identity when the Rune app ships.
+//! Two identities, picked at build time by the `production` cargo feature ([`BUILD`]):
+//!
+//! - **Dogfood** (the default, ADR 0003): runs beside the installed Quickboard without touching
+//!   its data, keychain entry or hotkeys. The only code that may read the real `quickboard`
+//!   keychain service in a dogfood build is the owner-run `--import-from` command
+//!   ([`crate::import`]).
+//! - **Production** (`--features production`, the v1.0.0 release): exactly the Tauri app's
+//!   identity, so an install updated from v0.2.5 or v0.3.0 keeps its data, its key and its
+//!   macOS permissions. Bundle id and product name from `src-tauri/tauri.conf.json`, the data
+//!   folder Tauri's `app_data_dir()` gives (`src-tauri/src/lib.rs` opens core there), keychain
+//!   service and account from `src-tauri/src/keyring_dek.rs`, hotkeys from `lib.rs`'s shortcut
+//!   handler. `docs/m7-cutover.md` records the evidence.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// One build's identity.
@@ -22,6 +31,13 @@ pub struct Identity {
     pub summon_hotkey: &'static str,
     /// Global shortcut that toggles the Tray.
     pub tray_hotkey: &'static str,
+    /// macOS: the LaunchAgent plist, inside the bundle's `Contents/Library/LaunchAgents/`, that
+    /// "Open at Login" registers through `SMAppService`, so a login launch passes `--hidden`
+    /// like the Tauri app's agent did. `None`: register the app itself (no arguments).
+    pub login_agent_plist: Option<&'static str>,
+    /// This build replaces the Tauri app: on first launch it moves the Tauri login item and
+    /// sweeps Tauri's WebKit leftovers ([`crate::cutover`]).
+    pub replaces_tauri: bool,
 }
 
 /// The dogfood build: its own bundle id, data folder and keychain service, and ⌃⌥Space /
@@ -33,42 +49,177 @@ pub const DOGFOOD: Identity = Identity {
     keychain_account: "dek",
     summon_hotkey: "ctrl+alt+space",
     tray_hotkey: "ctrl+alt+shift+space",
+    login_agent_plist: None,
+    replaces_tauri: false,
 };
 
+/// The production build: the Tauri app's identity, unchanged.
+pub const PRODUCTION: Identity = Identity {
+    // `productName` in tauri.conf.json (lower case, as the Tauri app shows it).
+    name: "quickboard",
+    bundle_id: "tech.treshnanda.quickboard",
+    keychain_service: "quickboard",
+    keychain_account: "dek",
+    summon_hotkey: "alt+space",
+    tray_hotkey: "alt+shift+space",
+    login_agent_plist: Some(LOGIN_AGENT_PLIST),
+    replaces_tauri: true,
+};
+
+/// The production bundle's login LaunchAgent (`bundle/macos/` holds the file; the release
+/// script copies it into `Contents/Library/LaunchAgents/`).
+pub const LOGIN_AGENT_PLIST: &str = "tech.treshnanda.quickboard.login.plist";
+
+/// The identity this binary was built as: [`PRODUCTION`] with the `production` feature, else
+/// [`DOGFOOD`].
+#[cfg(feature = "production")]
+pub const BUILD: Identity = PRODUCTION;
+/// The identity this binary was built as: [`PRODUCTION`] with the `production` feature, else
+/// [`DOGFOOD`].
+#[cfg(not(feature = "production"))]
+pub const BUILD: Identity = DOGFOOD;
+
 impl Identity {
-    /// This build's data folder: `<app data>/<bundle id>`, the layout Tauri's `app_data_dir`
-    /// uses (`~/Library/Application Support/<id>` on macOS).
+    /// This build's data folder: `<app data>/<bundle id>`, the folder Tauri's `app_data_dir()`
+    /// resolves to and the one the Tauri app opens core in (`Paths { data_dir:
+    /// app_data_dir(), .. }`, `quickboard.db` and `blobs/` directly inside).
     pub fn data_dir(&self) -> Option<PathBuf> {
         app_data_root().map(|root| root.join(self.bundle_id))
     }
 }
 
-/// The per-user application-data folder: `~/Library/Application Support` on macOS,
-/// `$XDG_DATA_HOME` (or `~/.local/share`) elsewhere.
-pub fn app_data_root() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library").join("Application Support"));
+/// The OS families whose data folders differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Macos,
+    Windows,
+    /// Linux and the other Unixes (XDG).
+    Xdg,
+}
+
+impl Os {
+    pub const fn current() -> Os {
+        if cfg!(target_os = "macos") {
+            Os::Macos
+        } else if cfg!(windows) {
+            Os::Windows
+        } else {
+            Os::Xdg
+        }
     }
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".local").join("share")))
+}
+
+/// The per-user application-data folder, the one `dirs::data_dir()` (and so Tauri's
+/// `app_data_dir()`) uses: `~/Library/Application Support` on macOS, `%APPDATA%` (roaming) on
+/// Windows, `$XDG_DATA_HOME` or `~/.local/share` elsewhere.
+pub fn app_data_root() -> Option<PathBuf> {
+    app_data_root_for(Os::current(), &|k| std::env::var_os(k))
+}
+
+/// [`app_data_root`] for `os`, reading the environment through `env` (tests).
+pub fn app_data_root_for(os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let var = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    match os {
+        Os::Macos => var("HOME").map(|h| h.join("Library").join("Application Support")),
+        Os::Windows => {
+            var("APPDATA").or_else(|| var("USERPROFILE").map(|h| h.join("AppData").join("Roaming")))
+        }
+        Os::Xdg => var("XDG_DATA_HOME")
+            .filter(|d| d.is_absolute())
+            .or_else(|| var("HOME").map(|h| h.join(".local").join("share"))),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| OsString::from(v))
+        }
+    }
+
     #[test]
     fn dogfood_never_uses_the_real_identity() {
-        assert_ne!(DOGFOOD.keychain_service, "quickboard");
-        assert_ne!(DOGFOOD.bundle_id, "tech.treshnanda.quickboard");
-        assert_ne!(DOGFOOD.summon_hotkey, "alt+space");
-        assert_ne!(DOGFOOD.tray_hotkey, "alt+shift+space");
+        assert_ne!(DOGFOOD.keychain_service, PRODUCTION.keychain_service);
+        assert_ne!(DOGFOOD.bundle_id, PRODUCTION.bundle_id);
+        assert_ne!(DOGFOOD.summon_hotkey, PRODUCTION.summon_hotkey);
+        assert_ne!(DOGFOOD.tray_hotkey, PRODUCTION.tray_hotkey);
+        assert!(!DOGFOOD.replaces_tauri && DOGFOOD.login_agent_plist.is_none());
         let dir = DOGFOOD.data_dir().expect("HOME is set in tests");
         assert!(dir.ends_with("tech.treshnanda.quickboard.dogfood"));
+    }
+
+    /// The Tauri app's identity, as `src-tauri/` defines it (checked by hand against
+    /// tauri.conf.json, lib.rs and keyring_dek.rs; `docs/m7-cutover.md` lists the evidence).
+    #[test]
+    fn production_is_the_tauri_apps_identity() {
+        assert_eq!(PRODUCTION.bundle_id, "tech.treshnanda.quickboard");
+        assert_eq!(PRODUCTION.name, "quickboard");
+        assert_eq!(
+            (PRODUCTION.keychain_service, PRODUCTION.keychain_account),
+            ("quickboard", "dek")
+        );
+        assert_eq!(
+            (PRODUCTION.summon_hotkey, PRODUCTION.tray_hotkey),
+            ("alt+space", "alt+shift+space")
+        );
+        assert_eq!(
+            (PRODUCTION.replaces_tauri, PRODUCTION.login_agent_plist),
+            (true, Some(LOGIN_AGENT_PLIST))
+        );
+        let mac = app_data_root_for(Os::Macos, &env(&[("HOME", "/Users/me")])).unwrap();
+        assert_eq!(
+            mac.join(PRODUCTION.bundle_id),
+            PathBuf::from("/Users/me/Library/Application Support/tech.treshnanda.quickboard")
+        );
+    }
+
+    #[test]
+    fn the_build_identity_follows_the_feature() {
+        let want = if cfg!(feature = "production") {
+            PRODUCTION
+        } else {
+            DOGFOOD
+        };
+        assert_eq!(BUILD, want);
+    }
+
+    #[test]
+    fn data_roots_per_os() {
+        let home = [("HOME", "/home/me")];
+        assert_eq!(
+            app_data_root_for(Os::Xdg, &env(&home)).unwrap(),
+            PathBuf::from("/home/me/.local/share")
+        );
+        let xdg = [("HOME", "/home/me"), ("XDG_DATA_HOME", "/data/me")];
+        assert_eq!(
+            app_data_root_for(Os::Xdg, &env(&xdg)).unwrap(),
+            PathBuf::from("/data/me")
+        );
+        // The XDG spec ignores a relative XDG_DATA_HOME.
+        let relative = [("HOME", "/home/me"), ("XDG_DATA_HOME", "rel")];
+        assert_eq!(
+            app_data_root_for(Os::Xdg, &env(&relative)).unwrap(),
+            PathBuf::from("/home/me/.local/share")
+        );
+        let win = [("APPDATA", r"C:\Users\me\AppData\Roaming")];
+        assert_eq!(
+            app_data_root_for(Os::Windows, &env(&win)).unwrap(),
+            PathBuf::from(r"C:\Users\me\AppData\Roaming")
+        );
+        let profile = [("USERPROFILE", r"C:\Users\me")];
+        assert_eq!(
+            app_data_root_for(Os::Windows, &env(&profile)).unwrap(),
+            PathBuf::from(r"C:\Users\me")
+                .join("AppData")
+                .join("Roaming")
+        );
+        assert_eq!(app_data_root_for(Os::Macos, &env(&[])), None);
+        assert_eq!(app_data_root_for(Os::Windows, &env(&home)), None);
     }
 }
