@@ -115,6 +115,16 @@ jobs:
       - name: Headless tests
         run: cargo test -p quickboard-app --locked
 
+      # The v1.0.0 release build (the Tauri app's identity, the Rune updater, the cutover).
+      - name: Clippy (production build)
+        run: cargo clippy -p quickboard-app --features production --all-targets --locked -- -D warnings
+
+      - name: Production identity tests
+        run: cargo test -p quickboard-app --features production --lib --locked
+
+      - name: Release scripts
+        run: shellcheck scripts/release-rune.sh scripts/rune-update-keygen.sh
+
       - name: Upload window snapshots
         if: always()
         uses: actions/upload-artifact@v4
