@@ -125,6 +125,8 @@ impl Toasts {
             // Rune drops the blur of a transition that travels.
             let slot = el()
                 .key(format!("toast-{}", toast.id))
+                .role("status")
+                .label(toast.message.clone())
                 .transition(Transition::asymmetric(
                     Transition::offset(0.0, t::ENTER_Y)
                         .combined(Transition::scale(t::ENTER_SCALE))
@@ -138,8 +140,6 @@ impl Toasts {
                 .animate_layout();
             let mut pill = row()
                 .key("pill")
-                .role("status")
-                .label(toast.message.clone())
                 .px(t::PAD_X)
                 .py(t::PAD_Y)
                 .gap(t::GAP)
