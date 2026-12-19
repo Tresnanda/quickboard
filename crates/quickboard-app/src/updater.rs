@@ -195,12 +195,12 @@ impl Updater for RuneUpdater {
                 };
                 platform.stage(&report)?;
                 progress(1.0);
+                // macOS: spawns the staged copy's `--apply-update` supervisor, which waits for
+                // this process to exit, swaps the bundle and relaunches it. So the app quits
+                // next (what `UpdaterService` does on `Plan::Quitting`), whatever
+                // `Platform::relaunches` says (that's for in-process relaunches).
                 platform.install()?;
-                Ok(if platform.relaunches() {
-                    Installed::Relaunch
-                } else {
-                    Installed::NextLaunch
-                })
+                Ok(Installed::Relaunch)
             }
         }
     }

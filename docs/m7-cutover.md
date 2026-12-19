@@ -261,8 +261,10 @@ As `qbtest` (fast user switching):
   Login Items lists quickboard, `~/Library/WebKit/tech.treshnanda.quickboard` and
   `~/Library/Caches/tech.treshnanda.quickboard/WebKit` are gone, the data folder is untouched.
 - [ ] Log out and in: quickboard starts with no window and **no Dock icon**, only the menu-bar
-  icon; ⌥Space works. Menu → Open Quickboard shows the board and the Dock icon; ⌘Q hides both and
-  the app stays in the menu bar; Finder → open the app again shows the board; menu → Quit quits.
+  icon; ⌥Space works. Menu → Open Quickboard shows the board and the Dock icon; the red close
+  button hides the board only (Dock icon stays, as in the Tauri app; if it also hides the Dock
+  icon, Rune routed the close through `on_quit_request`: note it); ⌘Q hides both and the app
+  stays in the menu bar; Finder → open the app again shows the board; menu → Quit quits.
 - [ ] Rune updater: as the owner, bump the crate to 1.0.1 locally (don't commit), build with the
   same throwaway keys and `QB_RELEASE_REPO=Tresnanda/quickboard-update-test` (no `--bridge`), and
   publish only `quickboard-update.json` and the `.zip` to a **public test repository**

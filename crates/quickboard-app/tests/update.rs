@@ -162,8 +162,9 @@ impl Platform for FeedPlatform {
         Ok(())
     }
 
+    /// As `MacPlatform`: the supervisor relaunches after this process quits, not in-process.
     fn relaunches(&self) -> bool {
-        true
+        false
     }
 }
 
@@ -233,6 +234,8 @@ fn a_signed_update_shows_the_banner_and_update_now_installs_it() {
     wait_for(&mut rt, "install to be requested", |_| {
         platform.installs.load(Ordering::SeqCst) == 1
     });
+    // "Restarting into the new version…": set only on the path that quits the app for the
+    // installer.
     wait_for(&mut rt, "the restart state", |s| {
         s.ui.update == Update::Ready
     });
