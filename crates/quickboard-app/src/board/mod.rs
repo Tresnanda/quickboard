@@ -248,7 +248,15 @@ pub struct BoardUi {
     pub tray_pulse: Option<bool>,
     /// The folder card under the pointer (it lifts, BRD-42), and its tilt (BRD-40).
     pub folder_hover: Option<String>,
-    pub folder_tilt: (f32, f32),
+    /// Each hovered folder card's tilt and spotlight (BRD-40, BRD-41), as Live values the
+    /// pointer moves without rebuilding the board.
+    pub folder_fx: std::collections::HashMap<String, folders::FolderFx>,
+    /// The star just pinned and its spark burst's number (BRD-51).
+    pub sparks: Option<(String, u64)>,
+    /// The button whose `.qb-shine` sheen is swept in (BRD-09, BRD-38).
+    pub sheen_hover: Option<&'static str>,
+    /// "New item"'s magnetic pull toward the pointer (BRD-07), moved without a rebuild.
+    pub new_pull: rune::Live<[f32; 2]>,
     /// Where an edit lands if its surface closed first (text fields bind through `on_edit`).
     pub spare_edit: TextEdit,
     /// Every picture on screen had decoded at the last poll (decodes only redraw; the view
@@ -291,7 +299,10 @@ impl Default for BoardUi {
             quarantine_checked: false,
             tray_pulse: None,
             folder_hover: None,
-            folder_tilt: (0.0, 0.0),
+            folder_fx: Default::default(),
+            sparks: None,
+            sheen_hover: None,
+            new_pull: rune::Live::new([0.0, 0.0]),
             spare_edit: TextEdit::new(""),
             settled_seen: false,
         }

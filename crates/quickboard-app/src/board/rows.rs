@@ -18,7 +18,7 @@ use crate::ui::Fx;
 /// The board's item sections: Pinned and the rest, or the empty state.
 pub fn items_content(s: &AppState, fx: Fx, window: (f32, f32), visible: &[&Item]) -> El {
     if visible.is_empty() {
-        return empty_state(fx, !s.board.items.is_empty());
+        return empty_state(s, fx, !s.board.items.is_empty());
     }
     let pinned: Vec<&Item> = visible.iter().copied().filter(|i| i.pinned).collect();
     let rest: Vec<&Item> = visible.iter().copied().filter(|i| !i.pinned).collect();
@@ -279,11 +279,20 @@ pub fn item_row(s: &AppState, fx: Fx, window: (f32, f32), item: &Item) -> El {
         let id = item.id.clone();
         line = line.drag_out(move |s: &AppState| actions::drag_item(s, &id));
     }
-    if minted {
-        let mint = fx.part("BRD-55", 0);
+    if minted && !fx.reduced {
+        // BRD-55 (`.qb-mint-row`): the new row drops in from 9 pt above, fading in over the
+        // first 16 %, under its tile tint that fades to clear, all over 1.15 s ease-out.
         line = line
-            .transition(Transition::offset(0.0, -rm::MINT_RISE).combined(Transition::opacity()))
-            .transition_motion(mint.enter, mint.exit);
+            .child(
+                el().key("mint")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(r::LIST_RADIUS)
+                    .fill(color(tint.tile))
+                    .inert()
+                    .sequence(rune::Sequence::new(mint_tint_beats())),
+            )
+            .transition(Transition::none())
+            .sequence(rune::Sequence::new(mint_row_beats()));
     }
     line
 }
@@ -300,14 +309,10 @@ fn row_actions(s: &AppState, fx: Fx, item: &Item, copied: bool) -> El {
     let _ = s;
     if item.kind != Kind::File {
         let id = item.id.clone();
-        let glyph = if copied { Icon::Check } else { Icon::Copy };
-        let ink_c = if copied { ink::COPIED } else { c::MUTED };
-        let copy = crate::ui::button::icon_button(
+        let copy = crate::ui::button::glyph_button(
             format!("copy-{}", item.id),
             "Copy",
-            glyph,
-            (as_, astroke),
-            ink_c,
+            copy_check(fx, copied, (as_, astroke)),
             r::ACTION,
             r::ACTION_RADIUS,
         )
@@ -325,7 +330,7 @@ fn row_actions(s: &AppState, fx: Fx, item: &Item, copied: bool) -> El {
         } else {
             "Add to favorites"
         },
-        crate::ui::star::star(item.pinned, as_, c::FAINTER),
+        crate::ui::star::popping_star(fx, item.pinned, as_, c::FAINTER, sparks_for(s, &item.id)),
         r::ACTION,
         r::ACTION_RADIUS,
     )
@@ -337,9 +342,43 @@ fn row_actions(s: &AppState, fx: Fx, item: &Item, copied: bool) -> El {
     ))
 }
 
+/// The burst the row's star shows, if it was just pinned (BRD-51).
+fn sparks_for(s: &AppState, id: &str) -> Option<u64> {
+    s.ui.sparks
+        .as_ref()
+        .filter(|(i, _)| i == id)
+        .map(|(_, n)| *n)
+}
+
+/// Copy ↔ Check (`CopyCheck.tsx`, BRD-48): the glyphs cross in the same box, each scaling from
+/// .25 (Rune stops at .5), fading and blurring 4 pt, on a 0.3 s critically damped spring.
+pub fn copy_check(fx: Fx, copied: bool, (size, stroke): (f32, f32)) -> El {
+    let part = fx.part("BRD-48", 0);
+    let (glyph, ink_c) = if copied {
+        (Icon::Check, ink::COPIED)
+    } else {
+        (Icon::Copy, c::MUTED)
+    };
+    el().size(size, size).child(
+        row()
+            .key(if copied { "check" } else { "copy" })
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .justify_center()
+            .items_center()
+            .child(icon(glyph, size, stroke, ink_c))
+            .transition(
+                Transition::scale(0.25)
+                    .allow_small_scale()
+                    .combined(Transition::opacity())
+                    .combined(Transition::blur(4.0)),
+            )
+            .transition_motion(part.enter, part.exit),
+    )
+}
+
 /// "Welcome to quickboard" with "Add your first item", or "Nothing here" when a filter hides
 /// everything. Children rise in 90 ms apart (BRD-36).
-fn empty_state(fx: Fx, filtered: bool) -> El {
+fn empty_state(s: &AppState, fx: Fx, filtered: bool) -> El {
     let rise = fx.part("BRD-36", 0);
     let step = |e: El, i: usize| {
         e.transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()))
@@ -347,6 +386,9 @@ fn empty_state(fx: Fx, filtered: bool) -> El {
             .enter_delay(0.05 + i as f32 * 0.09)
     };
     let (es, estroke) = ic::EMPTY;
+    // BRD-37: the tile floats, 0 → −6 pt → 0 every 3.6 s (holds still under reduced motion).
+    let float = fx.part("BRD-37", 0);
+    let float_beats = float_beats(f64::from(float.exit_duration().max(3.6)));
     let tile = with_shadow(
         el().size(em::TILE, em::TILE)
             .radius(em::TILE_RADIUS)
@@ -357,7 +399,8 @@ fn empty_state(fx: Fx, filtered: bool) -> El {
             .items_center()
             .child(icon(Icon::StickyNote, es, estroke, c::FAINT)),
         shadow::SM,
-    );
+    )
+    .sequence(rune::Sequence::new(float_beats).repeating());
     let mut body = col()
         .max_w(em::MAX_W)
         .items_center()
@@ -387,13 +430,21 @@ fn empty_state(fx: Fx, filtered: bool) -> El {
         ));
     if !filtered {
         let (ps, pstroke) = ic::EMPTY_CTA;
-        let cta = crate::ui::button::Button::new("empty-add", "Add your first item")
+        let mut cta = crate::ui::button::Button::new("empty-add", "Add your first item")
             .size(em::CTA_H, em::CTA_RADIUS, em::CTA_PAD_X)
             .font(tx::EMPTY_CTA)
             .icon(Icon::Plus, (ps, pstroke))
             .build(fx)
             .mt(16.0)
-            .on_press(|s: &mut AppState, tx: &mut Tx| s.open_new_item(tx));
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.open_new_item(tx))
+            .on_hover_change(|s: &mut AppState, on: bool, _tx: &mut Tx| {
+                super::view::sheen_hover(s, "empty-add", on)
+            });
+        // BRD-38: `.qb-shine` (the button is about 190 pt wide).
+        let hovered = s.ui.sheen_hover == Some("empty-add");
+        if let Some(sheen) = crate::ui::sheen::sheen(190.0, em::CTA_RADIUS, hovered, fx, "BRD-38") {
+            cta = cta.child(sheen);
+        }
         body = body.child(step(cta, 3));
     }
     col()
@@ -402,6 +453,54 @@ fn empty_state(fx: Fx, filtered: bool) -> El {
         .py(em::PAD_Y)
         .items_center()
         .child(body)
+}
+
+/// `.qb-mint-row` on the row: `translateY(−9 → 0)` over the whole 1.15 s and opacity 0 → 1 by
+/// 16 %, each on the ease-out, sampled (a beat carries every channel at once).
+fn mint_row_beats() -> &'static [rune::Beat] {
+    static BEATS: std::sync::OnceLock<&'static [rune::Beat]> = std::sync::OnceLock::new();
+    BEATS.get_or_init(|| {
+        let e = mint_ease();
+        let beats: Vec<rune::Beat> = (0..=20)
+            .map(|k| {
+                let u = (k as f32 / 20.0).powf(1.6);
+                let o = e.eval((u / 0.16).min(1.0));
+                rune::Beat::new(f64::from(u) * 1.15)
+                    .translate(0.0, rm::MINT_RISE * (1.0 - e.eval(u)))
+                    .opacity(o)
+                    .easing(rune::Easing::Linear)
+            })
+            .collect();
+        Box::leak(beats.into_boxed_slice())
+    })
+}
+
+/// `.qb-mint-row`'s background: the tile tint fading to clear over 1.15 s.
+fn mint_tint_beats() -> &'static [rune::Beat] {
+    static BEATS: std::sync::OnceLock<&'static [rune::Beat]> = std::sync::OnceLock::new();
+    BEATS.get_or_init(|| {
+        Box::leak(Box::new([
+            rune::Beat::new(0.0).opacity(1.0),
+            rune::Beat::new(1.15).opacity(0.0).easing(mint_ease()),
+        ]))
+    })
+}
+
+fn mint_ease() -> rune::Easing {
+    rune::Easing::cubic(0.23, 1.0, 0.32, 1.0)
+}
+
+/// `@keyframes qb-float`: 0 → −6 pt → 0, ease-in-out, over `period` seconds.
+fn float_beats(period: f64) -> &'static [rune::Beat] {
+    static BEATS: std::sync::OnceLock<&'static [rune::Beat]> = std::sync::OnceLock::new();
+    BEATS.get_or_init(|| {
+        let e = rune::Easing::EASE_IN_OUT;
+        Box::leak(Box::new([
+            rune::Beat::new(0.0),
+            rune::Beat::new(period / 2.0).translate(0.0, -6.0).easing(e),
+            rune::Beat::new(period).easing(e),
+        ]))
+    })
 }
 
 #[cfg(test)]

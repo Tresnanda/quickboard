@@ -138,6 +138,29 @@ fn sidebar(s: &AppState, fx: Fx) -> El {
             tx::SHORTCUT,
         ))
         .on_press(|s: &mut AppState, tx: &mut Tx| s.open_new_item(tx));
+    // BRD-09: the sheen sweeps across on hover. BRD-07: the button leans toward the pointer
+    // (x · 0.2, y · 0.32 of its offset from the centre) on 300/18, wobbling back on leave.
+    let new_w = quickboard_theme::space::SIDEBAR_WIDTH - 2.0 * sb::PAD_X;
+    let hovered = s.ui.sheen_hover == Some("new-item");
+    if let Some(sheen) = crate::ui::sheen::sheen(new_w, sb::NEW_RADIUS, hovered, fx, "BRD-09") {
+        new_item = new_item.child(sheen);
+    }
+    new_item = new_item.on_hover_change(|s: &mut AppState, on: bool, _tx: &mut Tx| {
+        sheen_hover(s, "new-item", on);
+        if !on {
+            s.ui.new_pull.set([0.0, 0.0]);
+        }
+    });
+    if !fx.reduced {
+        let pull = fx.part("BRD-07", 0);
+        new_item = new_item
+            .live_offset(s.ui.new_pull.smooth_with(pull.enter))
+            .on_pointer_move_local(|s: &mut AppState, p: rune::PointerEvent, tx: &mut Tx| {
+                s.ui.new_pull
+                    .set([(p.x - p.w / 2.0) * 0.2, (p.y - p.h / 2.0) * 0.32]);
+                tx.live_only();
+            });
+    }
     new_item = fx.press_site(
         with_shadow(new_item, shadow::INK),
         t::button::PRESS_SCALE,
@@ -991,4 +1014,13 @@ fn overlays(s: &AppState, fx: Fx, window: (f32, f32)) -> Vec<El> {
 /// Whether `item` is a file a row can drag out.
 pub fn draggable(item: &quickboard_core::Item) -> bool {
     item.kind == Kind::File
+}
+
+/// Hover in or out of a `.qb-shine` button (BRD-09, BRD-38).
+pub fn sheen_hover(s: &mut AppState, key: &'static str, on: bool) {
+    if on {
+        s.ui.sheen_hover = Some(key);
+    } else if s.ui.sheen_hover == Some(key) {
+        s.ui.sheen_hover = None;
+    }
 }

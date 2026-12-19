@@ -168,6 +168,12 @@ impl AppState {
             );
         } else {
             self.toast("Pinned to favorites", Some(Icon::Star), Tone::Gold, tx);
+            // BRD-51/52: sparks at the star and confetti from where it was clicked.
+            let n = self.ui.sparks.as_ref().map_or(0, |(_, n)| *n) + 1;
+            self.ui.sparks = Some((id.to_owned(), n));
+            let reduced = self.motion().reduce;
+            let (x, y) = self.pointer;
+            self.confetti.fire(x, y, 0.0, reduced, tx);
         }
         let id = id.to_owned();
         self.spawn_core("quickboard-pin", move |core, _| {
@@ -704,14 +710,19 @@ impl AppState {
                     rune::image::raster_rgba_contain(&bytes, 2048, 2048, Default::default())
                         .map_err(|e| e.to_string())
                 });
-            handle.update(move |s, tx| match decoded {
-                Ok((w, h, rgba)) => s.show_cropper(target, w, h, rgba),
-                Err(e) => s.toast(
-                    format!("Couldn't open that image: {e}"),
-                    None,
-                    Tone::Rose,
-                    tx,
-                ),
+            handle.update(move |s, tx| {
+                // The picked file decodes off the UI thread; the cropper still opens on its
+                // spring (SHT-40).
+                tx.animated();
+                match decoded {
+                    Ok((w, h, rgba)) => s.show_cropper(target, w, h, rgba),
+                    Err(e) => s.toast(
+                        format!("Couldn't open that image: {e}"),
+                        None,
+                        Tone::Rose,
+                        tx,
+                    ),
+                }
             });
         });
     }
@@ -754,6 +765,8 @@ impl AppState {
         let _ = rune::task::spawn("quickboard-crop", move || {
             let url = crop_jpeg(&rgba, w, h, geo.source_rect());
             handle.update(move |s, tx| {
+                // "Use image" closes the cropper on its exit, from the crop task.
+                tx.animated();
                 s.ui.cropper = None;
                 match url {
                     Ok(url) => match target {

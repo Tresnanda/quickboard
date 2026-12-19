@@ -76,6 +76,29 @@ pub fn folder_section(s: &AppState, fx: Fx, window: (f32, f32), folders: &[(Stri
         .child(grid)
 }
 
+/// A folder card's pointer-follow values: the tilt (radians) and the spotlight's centre (card
+/// points).
+#[derive(Clone, Debug)]
+pub struct FolderFx {
+    pub rx: rune::Live<f32>,
+    pub ry: rune::Live<f32>,
+    pub spot: rune::Live<[f32; 2]>,
+}
+
+impl FolderFx {
+    fn new(w: f32, h: f32) -> FolderFx {
+        FolderFx {
+            rx: rune::Live::new(0.0),
+            ry: rune::Live::new(0.0),
+            // The spotlight starts at 50 % / 50 % (BRD-41).
+            spot: rune::Live::new([w / 2.0, h / 2.0]),
+        }
+    }
+}
+
+/// The spotlight's radius (`radial-gradient(170px circle …)`).
+const SPOT_R: f32 = 170.0;
+
 fn card(s: &AppState, fx: Fx, name: &str, count: usize, width: f32) -> El {
     let tint = data::folder_tint(s, name);
     let hovered = s.ui.folder_hover.as_deref() == Some(name);
@@ -83,15 +106,11 @@ fn card(s: &AppState, fx: Fx, name: &str, count: usize, width: f32) -> El {
     let cover = s
         .folder_cover(name, super::px::FOLDER)
         .and_then(|(key, _)| s.ui.covers.get(&key));
+    let live = s.ui.folder_fx.get(name);
 
     let mut e = col()
-        .key(format!("folder-{name}"))
-        .role("button")
-        .label(format!("{name}, {}", data::plural(count, "item", "items")))
-        .focusable(true)
-        .press_on_return()
-        .hover_group()
-        .w(width)
+        .key("face")
+        .w_full()
         .min_h(MIN_H)
         .padding(f::PAD)
         .radius(f::RADIUS)
@@ -104,6 +123,26 @@ fn card(s: &AppState, fx: Fx, name: &str, count: usize, width: f32) -> El {
             el().key("cover")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .pixels_fit(img.pixels(), SurfaceFit::Fill),
+        );
+    }
+    // BRD-41: a white spotlight under the pointer, fading in on hover (200 ms) and staying
+    // where the pointer left. Not drawn under reduced motion.
+    if let (Some(live), false) = (live, fx.reduced) {
+        let spot = fx.part("BRD-41", 1);
+        let w = color(Rgba::white(0.35));
+        e = e.child(
+            el().key("spotlight")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .inert()
+                .a11y_hidden()
+                .opacity(if hovered { 1.0 } else { 0.0 })
+                .opacity_motion(spot.enter)
+                .child(
+                    el().absolute(-SPOT_R, -SPOT_R)
+                        .size(2.0 * SPOT_R, 2.0 * SPOT_R)
+                        .radial_gradient([0.5, 0.5], SPOT_R, [(0.0, w), (0.62, w.alpha(0.0))])
+                        .live_offset(&live.spot),
+                ),
         );
     }
     // The edit button: white/80 glass, shows while the card is hovered.
@@ -130,41 +169,79 @@ fn card(s: &AppState, fx: Fx, name: &str, count: usize, width: f32) -> El {
         .child(shape(name, count, width - 2.0 * f::PAD))
         .child(fx.press(edit, t::button::PRESS_SCALE));
 
+    // BRD-43: the card-hover shadow fades in over 0.28 s, as a second shadow under the face.
+    let shadow_part = fx.part("BRD-43", 0);
+    let hover_shadow = with_shadow(
+        el().key("hover-shadow")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .radius(f::RADIUS)
+            .fill(color(tint.tint().tile))
+            .inert()
+            .opacity(if hovered { 1.0 } else { 0.0 })
+            .opacity_motion(shadow_part.enter),
+        shadow::CARD_HOVER,
+    );
+
+    let mut card = el()
+        .key(format!("folder-{name}"))
+        .role("button")
+        .label(format!("{name}, {}", data::plural(count, "item", "items")))
+        .focusable(true)
+        .press_on_return()
+        .hover_group()
+        .w(width)
+        .child(hover_shadow)
+        .child(with_shadow(e, shadow::CARD));
+
     let open = name.to_owned();
-    e = e.on_press(move |s: &mut AppState, tx: &mut Tx| s.open_folder_at(open.clone(), tx));
+    card = card.on_press(move |s: &mut AppState, tx: &mut Tx| s.open_folder_at(open.clone(), tx));
     let hover_name = name.to_owned();
-    e = e.on_hover_change(move |s: &mut AppState, on: bool, _tx: &mut Tx| {
+    let size = (width, MIN_H);
+    card = card.on_hover_change(move |s: &mut AppState, on: bool, _tx: &mut Tx| {
         if on {
             s.ui.folder_hover = Some(hover_name.clone());
-        } else if s.ui.folder_hover.as_deref() == Some(hover_name.as_str()) {
-            s.ui.folder_hover = None;
-            s.ui.folder_tilt = (0.0, 0.0);
+            s.ui.folder_fx
+                .entry(hover_name.clone())
+                .or_insert_with(|| FolderFx::new(size.0, size.1));
+        } else {
+            if s.ui.folder_hover.as_deref() == Some(hover_name.as_str()) {
+                s.ui.folder_hover = None;
+            }
+            if let Some(live) = s.ui.folder_fx.get(&hover_name) {
+                live.rx.set(0.0);
+                live.ry.set(0.0);
+            }
         }
     });
     if !fx.reduced {
-        // BRD-40: tilt ±4.5° toward the pointer (perspective 700), springing back on leave.
+        // BRD-40: tilt ±4.5° toward the pointer (perspective 700) on 250/18/0.5, springing
+        // back on leave; the pointer moves Live values, so the board isn't rebuilt per move.
         let tilt = fx.part("BRD-40", 0);
-        let (rx, ry) = if hovered {
-            s.ui.folder_tilt
-        } else {
-            (0.0, 0.0)
-        };
-        e = e
-            .perspective(TILT_PERSPECTIVE)
-            .rotate_x(rx)
-            .rotate_y(ry)
-            .rotate_x_motion(tilt.enter)
-            .rotate_y_motion(tilt.enter)
-            .on_pointer_move_local(|s: &mut AppState, p: rune::PointerEvent, _tx: &mut Tx| {
-                s.ui.folder_tilt = tilt_toward(p.x, p.y, p.w, p.h);
-            });
-        e = e
+        if let Some(live) = live {
+            card = card
+                .perspective(TILT_PERSPECTIVE)
+                .live_rotate_x(live.rx.smooth_with(tilt.enter))
+                .live_rotate_y(live.ry.smooth_with(tilt.enter));
+        }
+        let move_name = name.to_owned();
+        card = card
+            .on_pointer_move_local(
+                move |s: &mut AppState, p: rune::PointerEvent, tx: &mut Tx| {
+                    if let Some(live) = s.ui.folder_fx.get(&move_name) {
+                        let (rx, ry) = tilt_toward(p.x, p.y, p.w, p.h);
+                        live.rx.set(rx);
+                        live.ry.set(ry);
+                        live.spot.set([p.x, p.y]);
+                        tx.live_only();
+                    }
+                },
+            )
             .offset(0.0, if hovered { f::HOVER_LIFT } else { 0.0 })
             .offset_motion(lift.enter)
             .press_scale(f::PRESS_SCALE)
             .press_motion(lift.enter, lift.enter);
     }
-    with_shadow(e, shadow::CARD)
+    card
 }
 
 /// The white folder: a tab holding the name (62% wide, rising 23 pt), the fillet where the tab
