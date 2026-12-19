@@ -56,7 +56,14 @@ A step with only `"key"` taps it, which in Summon picks a row.
 is canonical). The Summon parity tooling and results live in `docs/parity/m3-summon.md`, the
 Tray's in `docs/parity/m4-tray.md`; Settings, onboarding and the recovery screen in
 `docs/parity/m6-settings-onboarding.md`. With `QUICKBOARD_DEMO=tray`, a debug `--demo` seeds the Tray
-references' content instead (seven clips from "quickboard-m0ref", two staged).
+references' content instead (seven clips from "quickboard-m0ref", two staged). With
+`QUICKBOARD_DEMO=real` it seeds a made-up board the size of a real one (`real_demo`: 51 Items in 7
+folders, long and non-Latin names, 34 Tray entries in 4 lanes, 100 clips, the recovery nudge
+waiting), for layout sweeps (`docs/parity/polish.md`).
+
+A demo folder (`quickboard-demo-*` in the temp folder) holds a lock while its app runs and is
+deleted when the app quits; one left by a killed or crashed run is swept by the next `--demo` or
+`--first-run` launch.
 
 `--demo` runs also read `QUICKBOARD_DEMO_HOUR=0..23` (pins the board's greeting),
 `QUICKBOARD_DEMO_AX=off` (shows the Accessibility banner) and `QUICKBOARD_DEMO_UPDATE=<version>`
@@ -87,7 +94,7 @@ pictures are all decoded. The board's parity tooling lives in `docs/parity/m5-bo
 | `paste` | waits for the previous app on Rune's timer thread, then sends ⌘V |
 | `platform` | `RunePasteboard` (all OSes), `macos` (paste host, Touch ID), `stub` (other OSes) |
 | `keys` | DEK `KeyProvider` over `rune::credentials` (base64 text, like the Tauri app) |
-| `identity`, `import`, `demo`, `launch` | dogfood and production identities (`identity::BUILD`), `--import-from`, demo data, run config |
+| `identity`, `import`, `demo`, `real_demo`, `launch` | dogfood and production identities (`identity::BUILD`) and the hotkeys every screen names (`Identity::summon_label`), `--import-from`, demo data and the real-size dataset, run config and the demo folder's lifecycle (`launch::DemoDir`) |
 | `login` | Open at Login through `rune::login_item`; production registers `bundle/macos/tech.treshnanda.quickboard.login.plist` (`--hidden`) |
 | `updater`, `update_flow` | the Rune updater (`rune-update`, `quickboard-update.json`, Ed25519 key in `bundle/rune-update.pub`) and its banner / Settings / launch-check glue |
 | `cutover` | production's one-time move off the Tauri app: its LaunchAgent → our login item, WebKit leftovers swept, core's `tauri_cutover` flag |

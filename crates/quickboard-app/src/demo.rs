@@ -186,6 +186,9 @@ pub const TRAY_ITEM: &str = "Client kickoff agenda";
 
 /// Fill an empty core with the demo data.
 pub fn seed(core: &Core) -> Result<(), String> {
+    if crate::real_demo::wanted() {
+        return crate::real_demo::seed(core);
+    }
     let existing = core.list_environments()?;
     for env in ["Work", "Personal"] {
         if !existing.iter().any(|e| e.name.eq_ignore_ascii_case(env)) {
