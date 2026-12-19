@@ -204,7 +204,11 @@ pub fn seed(core: &Core) -> Result<(), String> {
         };
         core.set_appearance(OwnerKind::Environment, &work.id, &patch)?;
     }
-    let files = tempfile::tempdir().map_err(|e| format!("demo files: {e}"))?;
+    // Named like a demo folder, so a launch sweeps it if seeding is ever cut short.
+    let files = tempfile::Builder::new()
+        .prefix(&format!("{}files-", crate::launch::DEMO_PREFIX))
+        .tempdir()
+        .map_err(|e| format!("demo files: {e}"))?;
     for item in ITEMS {
         let id = match item.body {
             Body::Text(content_type, value) => {

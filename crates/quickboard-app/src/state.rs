@@ -241,8 +241,9 @@ pub struct AppState {
     pub launch_at_login: Option<bool>,
     /// The menu-bar icon, kept alive here (dropping it removes the icon).
     pub menu_bar: Option<rune::Tray>,
-    /// `--demo`: the throwaway data folder, removed when the app exits.
-    pub demo_dir: Option<tempfile::TempDir>,
+    /// `--demo`: the throwaway data folder, removed when the app quits (`app`'s `on_quit`) or,
+    /// after a crash or kill, by the next demo launch ([`crate::launch::DemoDir`]).
+    pub demo_dir: Option<crate::launch::DemoDir>,
     /// Settings' own state: confirm, toasts, backup phases, the recovery key flow (M6).
     pub settings_ui: crate::settings::SettingsUi,
     /// The first-run flow over the main window (M6).
@@ -309,7 +310,7 @@ impl AppState {
         &mut self,
         core: Arc<Core>,
         board: Board,
-        demo_dir: Option<tempfile::TempDir>,
+        demo_dir: Option<crate::launch::DemoDir>,
     ) {
         crate::tray::watch::start(
             Arc::clone(&core),
