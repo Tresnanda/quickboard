@@ -251,13 +251,44 @@ pub fn pop_beats(
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    map.entry((site, motion.set as u8)).or_insert_with(|| {
+    let key = (site, motion.set as u8 | u8::from(motion.reduce) << 4);
+    map.entry(key).or_insert_with(|| {
         let (d, easing) = bake(anim);
+        // Reduce Motion keeps the fade and drops the transform.
+        let from = if motion.reduce { (1.0, 0.0) } else { from };
         Box::leak(Box::new([
             rune::Beat::new(0.0)
                 .opacity(0.0)
                 .scale(from.0.max(0.001))
                 .rotate(from.1.to_radians()),
+            rune::Beat::new(f64::from(d)).easing(easing),
+        ]))
+    })
+}
+
+/// A rise played as keyframes: opacity 0 → 1 and y `dy` → 0 on `anim`. For elements a commit
+/// Rune makes instant mounts (typing), since a one-shot sequence plays on mount whatever the
+/// commit. Cached per site and motion set.
+pub fn rise_beats(
+    site: &'static str,
+    motion: Motion,
+    anim: Anim,
+    dy: f32,
+) -> &'static [rune::Beat] {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = Mutex<HashMap<(&'static str, u8), &'static [rune::Beat]>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (site, motion.set as u8 | u8::from(motion.reduce) << 4);
+    map.entry(key).or_insert_with(|| {
+        let (d, easing) = bake(anim);
+        let dy = if motion.reduce { 0.0 } else { dy };
+        Box::leak(Box::new([
+            rune::Beat::new(0.0).opacity(0.0).translate(0.0, dy),
             rune::Beat::new(f64::from(d)).easing(easing),
         ]))
     })

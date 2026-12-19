@@ -6,7 +6,7 @@ use quickboard_core::{Item, Kind};
 use quickboard_theme::board::{icon as ic, ink, modal as m, palette as p, text as tx};
 use quickboard_theme::color as c;
 use quickboard_theme::{shadow, Icon, Rgba};
-use rune::{col, el, row, text, text_input, Align, El, Key, KeyEvent, ScrollSpec, Tx};
+use rune::{col, el, row, text, text_input, Align, El, Key, KeyEvent, ScrollSpec, Transition, Tx};
 
 use super::actions::CopyFrom;
 use super::{data, Palette};
@@ -158,8 +158,10 @@ pub fn palette(s: &AppState, pl: &Palette, fx: Fx, window: (f32, f32)) -> Vec<El
         if active {
             r = r.fill(color(ink::PALETTE_ACTIVE)).child(
                 text("\u{21b5} copy")
+                    .key("hint")
                     .font(font(tx::PALETTE_HINT))
-                    .color(color(c::FAINT)),
+                    .color(color(c::FAINT))
+                    .transition(Transition::none()),
             );
         }
         list = list.child(r);

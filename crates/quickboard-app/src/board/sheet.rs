@@ -129,13 +129,22 @@ fn preview(s: &AppState, sh: &Sheet, fx: Fx) -> El {
             .justify_center()
             .items_center()
             .child(icon(glyph, ps, pstroke, tint.tint().tile_ink))
-            .transition(
-                Transition::scale(0.4)
+            .transition(Transition::asymmetric(
+                Transition::identity(),
+                Transition::scale(0.5)
                     .allow_small_scale()
                     .combined(Transition::opacity()),
-            )
+            ))
             .transition_motion(pop.enter, pop.exit)
-            .enter_delay(0.13),
+            .sequence(
+                rune::Sequence::new(crate::motion::pop_beats(
+                    "SHT-22",
+                    fx.motion,
+                    pop.enter,
+                    (0.4, 0.0),
+                ))
+                .delay(0.13),
+            ),
         t::PREVIEW_TILE,
     );
     let label = sh.label.text.trim();

@@ -717,7 +717,6 @@ fn save_button(s: &AppState, motion: Motion, reduced: bool) -> El {
     let query = s.summon.query_text().trim().to_owned();
     let can_save = !query.is_empty();
     let rise = motion.part("SUM-22", 0);
-    let fade = motion.part("SUM-22", 1);
     let (size, stroke) = ic::PLUS;
     let tile = with_shadow(
         row()
@@ -745,9 +744,12 @@ fn save_button(s: &AppState, motion: Motion, reduced: bool) -> El {
         .px(t::ROW_PAD)
         .py(t::SAVE_PAD_Y)
         .keyboard_focus_only()
-        .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()))
-        .transition_motion(rise.enter, Anim::INSTANT)
-        .transition_opacity_motion(fade.enter, Anim::INSTANT)
+        // A non-matching query mounts it in a typing commit, which Rune applies at once, so the
+        // rise is a sequence; its exit was instant in the TS too.
+        .transition(Transition::none())
+        .sequence(rune::Sequence::new(crate::motion::rise_beats(
+            "SUM-22", motion, rise.enter, 6.0,
+        )))
         .child(tile)
         .child(
             text(label)

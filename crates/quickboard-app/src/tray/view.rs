@@ -1240,12 +1240,19 @@ fn tray_row(s: &AppState, r: Row, any_selected: bool, lanes: bool, k: Ctx) -> El
         boxed.fill(color(c::INK)).child(
             row()
                 .key("check-glyph")
-                .transition(
+                .transition(Transition::asymmetric(
+                    Transition::identity(),
                     Transition::scale(0.5)
                         .allow_small_scale()
                         .combined(Transition::opacity()),
-                )
+                ))
                 .transition_motion(pop.enter, pop.exit)
+                .sequence(rune::Sequence::new(crate::motion::pop_beats(
+                    "TRY-33",
+                    k.motion,
+                    pop.enter,
+                    (0.3, 0.0),
+                )))
                 .child(icon(Icon::Check, cs, cstroke, c::ELEV)),
         )
     } else {

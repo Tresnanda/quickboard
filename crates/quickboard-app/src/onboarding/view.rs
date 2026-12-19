@@ -419,11 +419,13 @@ pub fn overlay(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
                 feel,
                 handler(|s, tx| s.onboarding_finish(tx.clock())),
             )
-            .pin(None, Some(t::CORNER), Some(t::CORNER), None),
+            .pin(None, Some(t::CORNER), Some(t::CORNER), None)
+            // Mounted and removed at once (ONB-06, ONB-07), not on Rune's default fade.
+            .transition(Transition::none()),
         );
     }
     if o.beat > beat::HELLO && o.beat < beat::FINISH {
-        root = root.child(back_button(s, feel));
+        root = root.child(back_button(s, feel).transition(Transition::none()));
     }
     Some(root)
 }

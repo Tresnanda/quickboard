@@ -863,6 +863,7 @@ fn controls(s: &AppState, fx: Fx) -> El {
                         .combined(Transition::opacity()),
                 )
                 .transition_motion(pop.enter, pop.exit)
+                .child(ping_halo(fx))
                 .child(
                     el().size(h::PULSE_DOT, h::PULSE_DOT)
                         .radius(radius::FULL)
@@ -1023,4 +1024,28 @@ pub fn sheen_hover(s: &mut AppState, key: &'static str, on: bool) {
     } else if s.ui.sheen_hover == Some(key) {
         s.ui.sheen_hover = None;
     }
+}
+
+/// BRD-29, Tailwind's `animate-ping` behind the Tray's first-run dot: a 25% ink disc growing to
+/// twice its size and fading out by 75% of each 1 s loop. Still under reduced motion.
+fn ping_halo(fx: Fx) -> El {
+    let halo = el()
+        .key("ping")
+        .size(h::PULSE_BOX, h::PULSE_BOX)
+        .pin(Some(0.0), Some(0.0), None, None)
+        .radius(radius::FULL)
+        .fill(color(c::INK.with_alpha(0.25)));
+    if fx.reduced {
+        return halo;
+    }
+    static BEATS: std::sync::OnceLock<&'static [rune::Beat]> = std::sync::OnceLock::new();
+    let beats = BEATS.get_or_init(|| {
+        let e = rune::Easing::cubic(0.0, 0.0, 0.2, 1.0);
+        Box::leak(Box::new([
+            rune::Beat::new(0.0),
+            rune::Beat::new(0.75).scale(2.0).opacity(0.0).easing(e),
+            rune::Beat::new(1.0).scale(2.0).opacity(0.0),
+        ]))
+    });
+    halo.sequence(rune::Sequence::new(beats).repeating())
 }

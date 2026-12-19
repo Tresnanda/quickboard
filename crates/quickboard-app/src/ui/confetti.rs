@@ -57,7 +57,7 @@ impl Particle {
             up: angle.sin() * speed - 26.0,
             size: 5.0 + (i % 3) as f32 * 2.0,
             spin: if i % 2 == 1 { 1.0 } else { -1.0 } * (200.0 + (i % 4) as f32 * 80.0),
-            square: i % 2 == 0,
+            square: i.is_multiple_of(2),
             color: COLORS[i % COLORS.len()],
         }
     }

@@ -160,7 +160,14 @@ impl Toasts {
                 } else {
                     ic::TOAST
                 };
-                pill = pill.child(icon(i, size, stroke, toast.tone.ink()));
+                let glyph = icon(i, size, stroke, toast.tone.ink());
+                pill = pill.child(if i == Icon::Fingerprint && !fx.reduced {
+                    el().key("shake")
+                        .child(glyph)
+                        .sequence(rune::Sequence::new(shake_beats()))
+                } else {
+                    glyph
+                });
             }
             pill = pill.child(
                 text(toast.message.clone())
@@ -171,6 +178,25 @@ impl Toasts {
         }
         stack
     }
+}
+
+/// `authFailIcon`'s shake (GLB-05, SUM-46): x 0, -2.5, 2.5, -2, 2, 0 over 0.4 s, eased in and out
+/// between each pair.
+fn shake_beats() -> &'static [rune::Beat] {
+    static BEATS: std::sync::OnceLock<&'static [rune::Beat]> = std::sync::OnceLock::new();
+    BEATS.get_or_init(|| {
+        let xs = [0.0, -2.5, 2.5, -2.0, 2.0, 0.0];
+        let beats: Vec<rune::Beat> = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                rune::Beat::new(0.4 * i as f64 / 5.0)
+                    .translate(x, 0.0)
+                    .easing(rune::Easing::EASE_IN_OUT)
+            })
+            .collect();
+        Box::leak(beats.into_boxed_slice())
+    })
 }
 
 #[cfg(test)]
