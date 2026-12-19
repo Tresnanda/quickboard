@@ -8,10 +8,12 @@
 //! | [`Fx`] | the motion a view builds with: catalog sites → curves, press and hover feel, reduced motion |
 //! | [`button`] | [`button::Button`] (ink, outline, danger, soft danger, ghost), Settings' 32 pt [`button::row_button`], [`button::icon_button`] and [`button::glyph_button`] |
 //! | [`input`] | `.qb-input` text fields and areas, and [`input::field`] (label above a control) |
+//! | [`confetti`] | the celebratory burst (`Confetti.tsx`): onboarding, pinning, the milestone |
 //! | [`combobox`] | a text field's suggestion list (`Combobox.tsx`) and its keys |
 //! | [`switch`] | the one 44 × 24 toggle, in each screen's [`switch::Look`] |
 //! | [`star`] | the favourite star: gold and filled when pinned |
 //! | [`picker`] | tint swatches, icon cells, the sheet's sliding-pill segments and Settings' [`picker::segmented_control`] |
+//! | [`sheen`] | the `.qb-shine` hover sweep across a button |
 //! | [`select`] | a trigger with a listbox under it (`Select.tsx`) |
 //! | [`modal`] | a scrim plus a centred card: focus trap, Escape and outside-click dismissal, enter/exit |
 //! | [`confirm`] | the confirm dialog (`ConfirmDialog.tsx`) on [`modal`] |
@@ -26,6 +28,7 @@
 
 pub mod button;
 pub mod combobox;
+pub mod confetti;
 pub mod confirm;
 pub mod input;
 pub mod menu;
@@ -33,6 +36,7 @@ pub mod modal;
 pub mod notice;
 pub mod picker;
 pub mod select;
+pub mod sheen;
 pub mod star;
 pub mod switch;
 pub mod toast;

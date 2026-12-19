@@ -105,12 +105,13 @@ fn preview_header(
                     .justify_center()
                     .items_center()
                     .child(g)
-                    .transition(
-                        Transition::scale(0.4)
-                            .allow_small_scale()
-                            .combined(Transition::opacity()),
-                    )
-                    .transition_motion(pop.enter, pop.exit),
+                    .transition(Transition::none())
+                    .sequence(rune::Sequence::new(crate::motion::pop_beats(
+                        "SHT-32",
+                        fx.motion,
+                        pop.enter,
+                        (0.4, 0.0),
+                    ))),
                 t::PREVIEW_TILE,
             ));
         }

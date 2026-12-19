@@ -1,8 +1,8 @@
 //! The proposed canonical motion set: a small vocabulary replacing the
 //! v0.2.5 spread (four modal springs, three toggles, a dozen press feels…).
-//! **Proposal, awaiting the owner's approval.** Until approved, build from
-//! [`super::exact`] through [`super::sites`]; every site part already names
-//! the canonical preset it would move to.
+//! Approved by the owner, then amended by the motion pass (2026-12-19:
+//! [`STORY`], [`HERO`], [`LIFT`], and [`FOLLOW`] keeping each site's spring).
+//! Every site part names its canonical preset.
 //!
 //! Springs are written the Rune way, `Spring::new(duration, bounce)`, and
 //! picked from values the app already uses where one fits. Exits follow
@@ -250,12 +250,11 @@ pub const ROLL: Canonical = canon(
     Reduced::Instant,
     "Rolling digits: 0.3 s cubic-bezier(0.34,1.56,0.64,1), 45 ms per character.",
 );
-pub const FOLLOW: Canonical = canon(
+pub const FOLLOW: Canonical = family(
     "FOLLOW",
-    spring(0.4, 0.2),
-    None,
+    Curve::Spring(SpringSpec::Rune(RuneSpring::new(0.4, 0.2))),
     Reduced::Skip,
-    "Pointer-follow effects (magnetic pull, card tilt): Spring::new(0.4, 0.2). Replaces 300/18, 250/18/0.5, 200/16.",
+    "Pointer-follow effects (magnetic pull 300/18, card tilts 250/18/0.5 and 200/16) keep their own springs: one shared Spring::new(0.4, 0.2) lost the magnetic pull's 15 % overshoot and slowed the tilts by 40 % (motion pass, 2026-12-19). Off under reduced motion.",
 );
 pub const PARALLAX: Canonical = canon(
     "PARALLAX",
@@ -286,6 +285,27 @@ pub const SPINNER: Canonical = canon(
     None,
     Reduced::Full,
     "Progress spinner, 1 s linear. Keeps running under reduced motion (it reports ongoing work).",
+);
+/// Motion pass (2026-12-19): the owner's feel check found onboarding "barely animated" and
+/// motion in general worse than v0.2.5. These families keep each site's own v0.2.5 curve where
+/// one shared preset had shortened or flattened it.
+pub const STORY: Canonical = family(
+    "STORY",
+    tween(0.5, easing::EMIL_OUT),
+    FADE_ONLY,
+    "Choreographed entrances keep v0.2.5's long ease-outs (0.42–0.6 s): onboarding's overlay, beat zoom, rising blocks and kinetic headline, the empty state, the revealed value. FADE's 0.24 s made them read as barely animated.",
+);
+pub const HERO: Canonical = family(
+    "HERO",
+    spring(0.45, 0.45),
+    FADE_ONLY,
+    "Hero flips, materialisations and slams keep their own springs (logo flip 190/15, preview card 280/18, summoned card 230/17, stamp badges 520/12); a fade under reduced motion.",
+);
+pub const LIFT: Canonical = family(
+    "LIFT",
+    spring(0.34, 0.33),
+    Reduced::Skip,
+    "Card hover lifts keep their springy rise and the 0.28 s card-hover shadow (folder cards); no travel under reduced motion.",
 );
 pub const BURST: Canonical = family(
     "BURST",
@@ -344,6 +364,9 @@ pub const ALL: &[&Canonical] = &[
     &RECOIL,
     &ROLL,
     &FOLLOW,
+    &STORY,
+    &HERO,
+    &LIFT,
     &PARALLAX,
     &AMBIENT,
     &SPINNER,

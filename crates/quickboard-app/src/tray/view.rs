@@ -1240,12 +1240,19 @@ fn tray_row(s: &AppState, r: Row, any_selected: bool, lanes: bool, k: Ctx) -> El
         boxed.fill(color(c::INK)).child(
             row()
                 .key("check-glyph")
-                .transition(
+                .transition(Transition::asymmetric(
+                    Transition::identity(),
                     Transition::scale(0.5)
                         .allow_small_scale()
                         .combined(Transition::opacity()),
-                )
+                ))
                 .transition_motion(pop.enter, pop.exit)
+                .sequence(rune::Sequence::new(crate::motion::pop_beats(
+                    "TRY-33",
+                    k.motion,
+                    pop.enter,
+                    (0.3, 0.0),
+                )))
                 .child(icon(Icon::Check, cs, cstroke, c::ELEV)),
         )
     } else {
@@ -1342,13 +1349,24 @@ fn tray_row(s: &AppState, r: Row, any_selected: bool, lanes: bool, k: Ctx) -> El
             .fill(color(literal::SUCCESS_INK))
             .justify_center()
             .items_center()
-            .transition(
-                Transition::scale(0.5)
+            // Scale .4 → 1 and rotate −25° → 0 on the bouncy 600/18, after the actions'
+            // fade (mode wait); leaves to .6 (Rune's transitions stop at .5 on the way in).
+            .transition(Transition::asymmetric(
+                Transition::identity(),
+                Transition::scale(0.6)
                     .allow_small_scale()
                     .combined(Transition::opacity()),
+            ))
+            .transition_motion(Anim::INSTANT, badge_m.exit)
+            .sequence(
+                rune::Sequence::new(crate::motion::pop_beats(
+                    "TRY-37",
+                    k.motion,
+                    badge_m.enter,
+                    (0.4, -25.0),
+                ))
+                .delay(f64::from(fade.exit_duration())),
             )
-            .transition_motion(badge_m.enter, badge_m.exit)
-            .enter_delay(fade.exit_duration())
             .child(icon(Icon::Check, bs, bstroke, c::ELEV))
     } else {
         let mut a = row()

@@ -9,7 +9,7 @@
 use quickboard_theme::board::{icon as ic, ink, text as tx, toast as t};
 use quickboard_theme::color as c;
 use quickboard_theme::{radius, shadow, Icon, Rgba};
-use rune::{col, row, text, El, Transition, Tx};
+use rune::{col, el, row, text, El, Transition, Tx};
 
 use super::Fx;
 use crate::style::{color, font, icon, shadow as with_shadow};
@@ -62,6 +62,9 @@ impl Toasts {
         tx: &mut Tx,
     ) {
         self.add(message, icon, tone);
+        // A toast often lands from a task (an export, a pin), which Rune would apply at once:
+        // it always rises in.
+        tx.animated();
         tx.request_poll();
     }
 
@@ -118,10 +121,25 @@ impl Toasts {
             .gap(t::STACK_GAP)
             .items_center();
         for toast in &self.list {
-            let mut pill = row()
+            // The rise, scale and fade on the slot; the blur on the pill inside it, in place:
+            // Rune drops the blur of a transition that travels.
+            let slot = el()
                 .key(format!("toast-{}", toast.id))
                 .role("status")
                 .label(toast.message.clone())
+                .transition(Transition::asymmetric(
+                    Transition::offset(0.0, t::ENTER_Y)
+                        .combined(Transition::scale(t::ENTER_SCALE))
+                        .combined(Transition::opacity()),
+                    Transition::offset(0.0, t::EXIT_Y)
+                        .combined(Transition::scale(t::EXIT_SCALE))
+                        .combined(Transition::opacity()),
+                ))
+                .transition_motion(enter.enter, exit.exit)
+                .motion(reflow.enter_spring())
+                .animate_layout();
+            let mut pill = row()
+                .key("pill")
                 .px(t::PAD_X)
                 .py(t::PAD_Y)
                 .gap(t::GAP)
@@ -131,18 +149,10 @@ impl Toasts {
                 .border_layout()
                 .border(1.0, color(Rgba::black(0.06)))
                 .transition(Transition::asymmetric(
-                    Transition::offset(0.0, t::ENTER_Y)
-                        .combined(Transition::scale(t::ENTER_SCALE))
-                        .combined(Transition::blur(t::ENTER_BLUR))
-                        .combined(Transition::opacity()),
-                    Transition::offset(0.0, t::EXIT_Y)
-                        .combined(Transition::scale(t::EXIT_SCALE))
-                        .combined(Transition::blur(t::EXIT_BLUR))
-                        .combined(Transition::opacity()),
+                    Transition::blur(t::ENTER_BLUR),
+                    Transition::blur(t::EXIT_BLUR),
                 ))
-                .transition_motion(enter.enter, exit.exit)
-                .motion(reflow.enter_spring())
-                .animate_layout();
+                .transition_motion(enter.enter, exit.exit);
             if let Some(i) = toast.icon {
                 // Toast.tsx's callers draw ✓ and ✕ at stroke 2.6, the rest at 2.2.
                 let (size, stroke) = if matches!(i, Icon::Check | Icon::X) {
@@ -150,17 +160,43 @@ impl Toasts {
                 } else {
                     ic::TOAST
                 };
-                pill = pill.child(icon(i, size, stroke, toast.tone.ink()));
+                let glyph = icon(i, size, stroke, toast.tone.ink());
+                pill = pill.child(if i == Icon::Fingerprint && !fx.reduced {
+                    el().key("shake")
+                        .child(glyph)
+                        .sequence(rune::Sequence::new(shake_beats()))
+                } else {
+                    glyph
+                });
             }
             pill = pill.child(
                 text(toast.message.clone())
                     .font(font(tx::TOAST))
                     .color(color(c::INK)),
             );
-            stack = stack.child(with_shadow(pill, shadow::MODAL));
+            stack = stack.child(slot.child(with_shadow(pill, shadow::MODAL)));
         }
         stack
     }
+}
+
+/// `authFailIcon`'s shake (GLB-05, SUM-46): x 0, -2.5, 2.5, -2, 2, 0 over 0.4 s, eased in and out
+/// between each pair.
+fn shake_beats() -> &'static [rune::Beat] {
+    static BEATS: std::sync::OnceLock<&'static [rune::Beat]> = std::sync::OnceLock::new();
+    BEATS.get_or_init(|| {
+        let xs = [0.0, -2.5, 2.5, -2.0, 2.0, 0.0];
+        let beats: Vec<rune::Beat> = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| {
+                rune::Beat::new(0.4 * i as f64 / 5.0)
+                    .translate(x, 0.0)
+                    .easing(rune::Easing::EASE_IN_OUT)
+            })
+            .collect();
+        Box::leak(beats.into_boxed_slice())
+    })
 }
 
 #[cfg(test)]

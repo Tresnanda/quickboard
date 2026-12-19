@@ -138,6 +138,10 @@ pub fn modal(
                     .combined(Transition::opacity()),
             ))
             .transition_motion(cm.enter, cm.exit);
+    } else {
+        // Without this the scrim and card would take Rune's default fade.
+        scrim = scrim.transition(Transition::none());
+        layer = layer.transition(Transition::none());
     }
     vec![scrim, layer.child(card)]
 }

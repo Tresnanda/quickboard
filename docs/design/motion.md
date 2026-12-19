@@ -106,3 +106,19 @@ Canonical staggers: `LIST` 20 ms per row capped at 12; `BLOCK` 60 ms from 80 ms 
 `CHAR` 28 ms per character.
 
 Approving the set is a lookup: every site part already names its canonical preset (`part.canonical`).
+
+## Amended by the motion pass (2026-12-19)
+
+The owner's feel check found onboarding barely animated and motion in general worse than v0.2.5. Where one preset had
+flattened several curves into a shorter or stiffer one, the site keeps its own curve now; the new families only unify
+reduced motion. See `docs/parity/motion-pass.md` for the measurements.
+
+| canonical | value | reduced | sites |
+|---|---|---|---|
+| `STORY` | family: each site's own tween (onboarding 0.45–0.52 s, 0.5 s `EMIL_OUT` by default) | fade | onboarding overlay, beats, rising blocks, kinetic headline; empty state; confidential reveal |
+| `HERO` | family: each site's own spring (`Spring::new(0.45, 0.45)` by default) | fade | logo flip, preview flip-up, summoned card, stamp and badge slams |
+| `LIFT` | family: each site's own spring (`Spring::new(0.34, 0.33)` by default) | off | folder card hover lift and its shadow (BRD-42, BRD-43), item card lift and shadow (BRD-62) |
+| `FOLLOW` | now a family: magnetic 300/18 and each tilt's own spring | off | as before (BRD-07, BRD-40, ONB-16, BRD-62) |
+
+Keyframe pops (the row and detail stars, the setup chip pulse, the mint row) move from `POP`/`CELEBRATE` to `BURST`,
+and the folder card press to `RECOIL`. `FADE` stays 0.24 s for everything else.

@@ -121,7 +121,7 @@ pub(super) static SITES: &[Site] = &[
                 "value opacity 0↔1, blur 9↔0",
                 &x::T_380_EMIL,
                 rm::UNGATED,
-                &c::FADE,
+                &c::STORY,
             ),
             p(
                 "dots opacity 0↔1 (framer easeOut); mode wait",
@@ -181,7 +181,7 @@ pub(super) static SITES: &[Site] = &[
                 "star pop per BRD-50",
                 &x::STAR_POP,
                 rm::OS_SKIP_APP_INSTANT,
-                &c::POP,
+                &c::BURST,
             ),
             p(
                 "sparks per BRD-51",
@@ -732,7 +732,7 @@ pub(super) static SITES: &[Site] = &[
             "overlay in: opacity 0→1; out: opacity 0, scale 1.05, blur 10",
             &x::T_450_EMIL,
             rm::MAIN,
-            &c::FADE,
+            &c::STORY,
         )],
     ),
     site(
@@ -823,13 +823,13 @@ pub(super) static SITES: &[Site] = &[
                 "old beat out: opacity 0, scale 1.14",
                 &x::ONB_EXIT,
                 rm::MAIN,
-                &c::FADE,
+                &c::STORY,
             ),
             p(
                 "new beat in: opacity 0→1, scale .86→1 (mode wait)",
                 &x::T_500_EMIL,
                 rm::MAIN,
-                &c::FADE,
+                &c::STORY,
             )
             .after(0.34),
         ],
@@ -841,7 +841,7 @@ pub(super) static SITES: &[Site] = &[
             "blocks opacity 0→1, y 18→0, blur 6→0 at 0.08 + 0.07·i s",
             &x::T_520_EMIL,
             rm::MAIN,
-            &c::FADE,
+            &c::STORY,
         )
         .stagger(Stagger::new(0.08, 0.07))],
     ),
@@ -852,7 +852,7 @@ pub(super) static SITES: &[Site] = &[
             "characters y 18→0, opacity, blur 5→0; base 0.35 s (wordmark) or 0.12 s",
             &x::T_500_EMIL,
             rm::MAIN,
-            &c::FADE,
+            &c::STORY,
         )
         .stagger(Stagger::new(0.12, 0.028))],
     ),
@@ -882,7 +882,7 @@ pub(super) static SITES: &[Site] = &[
                 "logo opacity 0→1, scale .55→1, rotateY −95°→0",
                 &x::FLIP,
                 rm::MAIN,
-                &c::CELEBRATE,
+                &c::HERO,
             ),
             p(
                 "glow opacity [0, .85, .5], scale [.5, 1.15, 1]",
@@ -917,7 +917,7 @@ pub(super) static SITES: &[Site] = &[
             "card flips up: opacity, rotateX −55°→0, y 24→0, scale .9→1; out opacity, scale .9",
             &x::SPRING_280_18,
             rm::MAIN,
-            &c::MODAL,
+            &c::HERO,
         )],
     ),
     site(
@@ -983,7 +983,7 @@ pub(super) static SITES: &[Site] = &[
             "badge scale 1.9→1, opacity 0→1, rotate −18°→−7°",
             &x::SLAM,
             rm::MAIN,
-            &c::CELEBRATE,
+            &c::HERO,
         )
         .after(0.1)],
     ),
@@ -1051,7 +1051,7 @@ pub(super) static SITES: &[Site] = &[
             "card opacity 0→1, scale .25→1, blur 12→0",
             &x::SPRING_230_17,
             rm::MAIN,
-            &c::CELEBRATE,
+            &c::HERO,
         )],
     ),
     site(
@@ -1106,7 +1106,7 @@ pub(super) static SITES: &[Site] = &[
             "chip scale [1, 1.28, 1] and colours when turning on",
             &x::KEY_SQUASH,
             rm::MAIN,
-            &c::POP,
+            &c::BURST,
         )],
     ),
     site(
@@ -1119,7 +1119,7 @@ pub(super) static SITES: &[Site] = &[
                 "badge scale 1.7→1, opacity 0→1, rotate −16°→0",
                 &x::SLAM,
                 rm::MAIN,
-                &c::CELEBRATE,
+                &c::HERO,
             ),
             p(
                 "ring scale .8→2.3, opacity .9→0",
@@ -1212,7 +1212,7 @@ pub(super) static SITES: &[Site] = &[
                 "badge scale 1.7→1, opacity, rotate −16°→−8°; out scale .6",
                 &x::SLAM,
                 rm::MAIN,
-                &c::CELEBRATE,
+                &c::HERO,
             ),
             p(
                 "ring scale .8→2.2, opacity .9→0",

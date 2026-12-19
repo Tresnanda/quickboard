@@ -121,7 +121,14 @@ pub fn detail(s: &AppState, dt: &Detail, fx: Fx, window: (f32, f32)) -> Vec<El> 
         } else {
             "Add to favorites"
         },
-        crate::ui::star::star(item.pinned, hs, Rgba::hex(0x9b9ba1)),
+        // Pops and bursts its sparks on pin, as the rows' star (SHT-11).
+        crate::ui::star::popping_star(
+            fx,
+            item.pinned,
+            hs,
+            Rgba::hex(0x9b9ba1),
+            super::rows::sparks_for(s, &item.id),
+        ),
         m::HEADER_BUTTON,
         radius::FULL,
     )
@@ -460,7 +467,7 @@ fn action_row(s: &AppState, dt: &Detail, item: &Item, fx: Fx) -> El {
                 t::button::ACTION_PAD_X,
             )
             .font(tx::BUTTON)
-            .icon(if copied { Icon::Check } else { Icon::Copy }, ic::ACTION)
+            .glyph(move |ink| super::rows::copy_check_in(fx, copied, ic::ACTION, (ink, ink)))
             .build(fx)
             .on_press(move |s: &mut AppState| s.copy_item(&id, CopyFrom::Detail))
     };

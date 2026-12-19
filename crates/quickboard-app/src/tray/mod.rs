@@ -651,6 +651,7 @@ impl AppState {
                 }
                 Some(t) if now >= t => {
                     self.tray_ui.flash = None;
+                    self.cause.ask(crate::motion::Win::Tray);
                     changed = true;
                 }
                 Some(_) => {}
@@ -710,6 +711,9 @@ impl AppState {
         }
         self.tray_nudge_changed();
         self.commit_board_changed();
+        // A Tray tap that drains the Shelf changes the main window too (the nudge, the commit
+        // sheet's rows), which no input there caused (TRY-71/72, CMT-04/10).
+        self.cause.ask(crate::motion::Win::Main);
     }
 
     // --- Keys ----------------------------------------------------------------------------------
@@ -1110,6 +1114,8 @@ impl AppState {
             until: None,
             seq: self.tray_ui.flashes,
         });
+        // A paste lands from a task: the flash plays in the Tray window anyway.
+        self.cause.ask(crate::motion::Win::Tray);
         tx.request_poll();
     }
 
@@ -1311,8 +1317,10 @@ impl AppState {
         let spawned = rune::task::spawn("quickboard-tray", move || {
             let r = f(&core);
             handle.update(move |s, tx| {
-                // The result of something the user did in the Tray: animate it.
+                // The result of something the user did in the Tray: animate it, in the Tray
+                // window too.
                 tx.animated();
+                s.cause.ask(crate::motion::Win::Tray);
                 done(s, r, tx)
             });
         });

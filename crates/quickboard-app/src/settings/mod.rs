@@ -215,9 +215,13 @@ impl AppState {
         let identity = self.launch.identity;
         let spawned = rune::task::spawn("quickboard-login-item", move || {
             let result = crate::login::set_enabled(&identity, on);
-            handle.update(move |s, _| match result {
-                Ok(status) => s.launch_at_login = Some(status.is_enabled()),
-                Err(_) => s.launch_at_login = before,
+            handle.update(move |s, tx| {
+                // A refusal slides the switch back (SET-03), from this task.
+                tx.animated();
+                match result {
+                    Ok(status) => s.launch_at_login = Some(status.is_enabled()),
+                    Err(_) => s.launch_at_login = before,
+                }
             });
         });
         if spawned.is_err() {
@@ -300,6 +304,8 @@ impl AppState {
         } else {
             &mut self.settings_ui.export
         };
+        // Export and import finish on a task: the phase swap and the check still play (SET-06/07).
+        tx.animated();
         b.phase = Phase::Done;
         b.count = n;
         b.done_until = Some(tx.clock() + timers::BACKUP_DONE_TO_IDLE);
@@ -335,47 +341,51 @@ impl AppState {
         let handle = self.handle.clone();
         let _ = rune::task::spawn("quickboard-import-preview", move || {
             let preview = core.preview_backup(&path);
-            handle.update(move |s, tx| match preview {
-                Err(e) => {
-                    let msg = if e.is_empty() {
-                        copy::READ_FAILED.into()
-                    } else {
-                        e
-                    };
-                    s.toast(msg, None, Tone::Rose, tx);
-                }
-                Ok(p) if p.importable == 0 => {
-                    let msg = if p.skipped > 0 {
-                        format!(
-                            "Nothing to import \u{2014} {} {}",
-                            p.skipped,
-                            if p.skipped == 1 {
-                                "entry is a file or confidential item"
-                            } else {
-                                "entries are files or confidential items"
-                            }
-                        )
-                    } else {
-                        copy::NO_TEXT_ITEMS.into()
-                    };
-                    s.toast(msg, None, Tone::Rose, tx);
-                }
-                Ok(p) => {
-                    let mut message = format!("Import {}?", text_items(p.importable));
-                    if p.skipped > 0 {
-                        message.push_str(&format!(
-                            " {} {} will be skipped (files and confidential items).",
-                            p.skipped,
-                            if p.skipped == 1 { "entry" } else { "entries" }
-                        ));
+            handle.update(move |s, tx| {
+                // The Import confirm opens from this task: on its spring (SHT-42).
+                tx.animated();
+                match preview {
+                    Err(e) => {
+                        let msg = if e.is_empty() {
+                            copy::READ_FAILED.into()
+                        } else {
+                            e
+                        };
+                        s.toast(msg, None, Tone::Rose, tx);
                     }
-                    s.ask(Confirm {
-                        title: "Import backup?".into(),
-                        message,
-                        confirm_label: "Import".into(),
-                        danger: false,
-                        action: ConfirmAction::Import(path),
-                    });
+                    Ok(p) if p.importable == 0 => {
+                        let msg = if p.skipped > 0 {
+                            format!(
+                                "Nothing to import \u{2014} {} {}",
+                                p.skipped,
+                                if p.skipped == 1 {
+                                    "entry is a file or confidential item"
+                                } else {
+                                    "entries are files or confidential items"
+                                }
+                            )
+                        } else {
+                            copy::NO_TEXT_ITEMS.into()
+                        };
+                        s.toast(msg, None, Tone::Rose, tx);
+                    }
+                    Ok(p) => {
+                        let mut message = format!("Import {}?", text_items(p.importable));
+                        if p.skipped > 0 {
+                            message.push_str(&format!(
+                                " {} {} will be skipped (files and confidential items).",
+                                p.skipped,
+                                if p.skipped == 1 { "entry" } else { "entries" }
+                            ));
+                        }
+                        s.ask(Confirm {
+                            title: "Import backup?".into(),
+                            message,
+                            confirm_label: "Import".into(),
+                            danger: false,
+                            action: ConfirmAction::Import(path),
+                        });
+                    }
                 }
             });
         });
@@ -599,6 +609,10 @@ impl AppState {
     /// Every M6 timer (Settings, onboarding, recovery screen), from the app's poll.
     pub fn m6_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let settings = self.settings_poll(now, tx);
+        if settings {
+            // Backup Done → Idle and the row tint run out on this poll's clock (SET-06).
+            tx.animated();
+        }
         let onboarding = self.onboarding_poll(now, tx);
         let recovery = self.recovery_poll(now, tx);
         settings || onboarding || recovery

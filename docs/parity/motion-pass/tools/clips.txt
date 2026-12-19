@@ -1,0 +1,17 @@
+# name | env | flags | window | script | start s | frames | hidden frames | analyser params | reference recording[:segment]
+onb-get-started|-|--first-run|main|scripts/onb.json|0.9|120|0|--thr 0.25 --gap 20|onb-01-to-02
+onb-save-stamp|-|--first-run|main|scripts/onb.json|4.1|150|0|--thr 0.25 --gap 20|onb-02-save-stamp
+onb-summon-hotkey|-|--first-run|main|scripts/onb.json|6.4|60|0|--thr 0.15 --gap 20|onb-03-summon-open
+onb-got-it|-|--first-run|main|scripts/onb.json|8.4|90|0|--thr 0.25 --gap 20|onb-03-to-04
+onb-tray-hotkey|-|--first-run|main|scripts/onb.json|9.9|60|0|--thr 0.15 --gap 20|onb-04-tray-open
+onb-finish|-|--first-run|main|scripts/onb.json|14.4|90|0|--thr 0.25 --gap 20|onb-05-to-06-finish
+onb-exit|-|--first-run|main|scripts/onb.json|17.9|60|0|--thr 0.25 --gap 20|onb-06-to-board
+sum-open|-|--demo|summon|../../m3/tools/scripts/motion.json|0.9|30|6|--thr 0.15 --gap 15|sum-open
+sum-nav|-|--demo|summon|../../m3/tools/scripts/motion.json|1.9|90|0|--thr 0.1 --gap 6|sum-arrow-nav
+tray-open|QUICKBOARD_DEMO=tray|--demo|tray|../../m4/tools/scripts/motion.json|0.9|54|6|--thr 0.1 --gap 15|tray-open-populated
+tray-row-enter|QUICKBOARD_DEMO=tray|--demo|tray|../../m4/tools/scripts/motion.json|8.4|60|0|--thr 0.1 --gap 15 --roi 40,340,720,90|brd-drag-row-to-tray:1
+tray-close|QUICKBOARD_DEMO=tray|--demo|tray|../../m4/tools/scripts/motion.json|9.7|30|0|--thr 0.1 --gap 15|tray-close-populated
+sheet-open|QUICKBOARD_DEMO_HOUR=19|--demo|main|../../m5/tools/motion/sheet.json|0.9|60|0|--thr 0.2 --gap 20|sht-newitem-open
+toast|QUICKBOARD_DEMO_HOUR=19|--demo|main|../../m5/tools/motion/toast.json|0.9|180|0|--thr 0.06 --gap 30 --roi 400,1060,800,140|brd-toast-stack
+folder-hover|QUICKBOARD_DEMO_HOUR=19|--demo|main|../../m5/tools/motion/hover.json|0.9|90|0|--thr 0.15 --gap 30 --roi 500,330,400,300|brd-folder-hover-tilt
+folder-drill|QUICKBOARD_DEMO_HOUR=19|--demo|main|../../m5/tools/motion/drill.json|0.9|60|0|--thr 0.2 --gap 20|brd-folder-open-zoom

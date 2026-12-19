@@ -8,6 +8,7 @@ use rune::{
 };
 
 use crate::launch::Launch;
+use crate::motion::Win;
 use crate::state::{AppState, Page, Panels, SUMMON, TRAY};
 use crate::summon::view::summon_view;
 use crate::tray::view::tray_view;
@@ -90,6 +91,7 @@ pub fn build(launch: Launch) -> App<AppState> {
             .options(summon_options())
             .keep_running()
             .on_key(summon_key)
+            .poll(summon_window_poll)
             .on_focus(summon_focus)
             .on_close(|s: &mut AppState, _| s.summon_open = false),
     );
@@ -98,6 +100,7 @@ pub fn build(launch: Launch) -> App<AppState> {
             .options(tray_options())
             .keep_running()
             .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.tray_key(ev, tx))
+            .poll(tray_window_poll)
             .on_close(|s: &mut AppState, _| s.tray_open = false),
     );
     let handle = app.handle();
@@ -236,11 +239,32 @@ fn main_view(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
 /// Every frame: expire Summon's footer message; Settings', onboarding's and the recovery
 /// screen's timers; the Tray's timers; the board's toasts, timers and pictures.
 fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    if s.cause.take(Win::Main) {
+        tx.animated();
+    }
     let summon = s.summon_poll(now, tx);
     let m6 = s.m6_poll(now, tx);
     let tray = s.tray_poll(now, tx);
     let board = s.board_poll(now, tx);
-    summon || m6 || tray || board
+    let confetti = s.confetti.poll(now, tx);
+    summon || m6 || tray || board || confetti
+}
+
+/// The Summon window's own poll: animate a commit another window or a task caused there
+/// ([`crate::motion::Cause`]).
+fn summon_window_poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
+    if s.cause.take(Win::Summon) {
+        tx.animated();
+    }
+    false
+}
+
+/// The Tray window's own poll, as [`summon_window_poll`].
+fn tray_window_poll(s: &mut AppState, _now: f64, tx: &mut Tx) -> bool {
+    if s.cause.take(Win::Tray) {
+        tx.animated();
+    }
+    false
 }
 
 /// ⌘K and ⌘N anywhere in the board window, ahead of its fields.

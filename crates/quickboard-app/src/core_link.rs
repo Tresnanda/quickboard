@@ -54,9 +54,14 @@ fn connect(handle: AppHandle<AppState>, opened: Opened) {
     }
     let board = Board::load(&core);
     let ready_core = Arc::clone(&core);
-    handle.update(move |s, _| match board {
-        Ok(board) => s.core_ready(ready_core, board, demo_dir),
-        Err(e) => s.boot = Boot::Failed(format!("couldn't read your board: {e}")),
+    handle.update(move |s, tx| {
+        // The board's rows cascade in on launch as v0.2.5's mounted (BRD-33), though this
+        // commit comes from a task.
+        tx.animated();
+        match board {
+            Ok(board) => s.core_ready(ready_core, board, demo_dir),
+            Err(e) => s.boot = Boot::Failed(format!("couldn't read your board: {e}")),
+        }
     });
     let service_handle = handle.clone();
     let served = rune::task::serve("quickboard-core-events", pings, move |()| {
@@ -67,6 +72,8 @@ fn connect(handle: AppHandle<AppState>, opened: Opened) {
                 // Data a user's action changed (a pin, an add, a delete) moves on screen as the
                 // reference's lists did, though no input in the window caused this commit.
                 tx.animated();
+                // The panels show the same data: a clipboard capture's row enters the Tray.
+                s.cause.ask_all();
                 s.apply_patch(patch);
                 s.tray_animate_refresh(tx);
             });

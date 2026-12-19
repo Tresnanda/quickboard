@@ -11,6 +11,53 @@ use quickboard_theme::motion::canonical::Canonical;
 use quickboard_theme::motion::{self as theme, site_by_id, Part};
 use rune::{Anim, Curve, Easing, Spring};
 
+/// A window of the app, for [`Cause`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Win {
+    Main = 0,
+    Summon = 1,
+    Tray = 2,
+}
+
+/// Motion with a cause outside the window it shows in.
+///
+/// Rune animates a commit only when input in the same window caused it (or its `Tx` calls
+/// `animated()`). Everything else lands in one frame: the global hotkeys, the app's poll, task
+/// results, core's change events, and a change one window makes to state another window shows.
+/// `tx.animated()` in those handlers only reaches the window the handler runs in.
+///
+/// So whoever causes such a change asks here for the windows that show it, and each window's
+/// own poll takes its request and marks that window's next commit animated
+/// ([`crate::app`]'s window polls). The commit that rebuilds for the change runs that poll in
+/// the same frame, so it plays its transitions, layout springs and presence.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cause {
+    asked: [u64; 3],
+    taken: [u64; 3],
+}
+
+impl Cause {
+    /// The next commit in `win` animates.
+    pub fn ask(&mut self, win: Win) {
+        self.asked[win as usize] += 1;
+    }
+
+    /// The next commit in every window animates.
+    pub fn ask_all(&mut self) {
+        for a in &mut self.asked {
+            *a += 1;
+        }
+    }
+
+    /// Whether `win` was asked to animate since it last took a request (and take it).
+    pub fn take(&mut self, win: Win) -> bool {
+        let i = win as usize;
+        let asked = self.asked[i] != self.taken[i];
+        self.taken[i] = self.asked[i];
+        asked
+    }
+}
+
 /// Which presets the app animates with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionSet {
@@ -187,6 +234,66 @@ pub fn bake(anim: Anim) -> (f32, rune::Easing) {
     }
 }
 
+/// A pop played as keyframes, for badges that grow from smaller than Rune's transitions allow:
+/// opacity 0 → 1, scale `from.0` → 1 and rotate `from.1`° → 0 on `anim` (a spring's overshoot
+/// baked into the easing). Cached per site and motion set.
+pub fn pop_beats(
+    site: &'static str,
+    motion: Motion,
+    anim: Anim,
+    from: (f32, f32),
+) -> &'static [rune::Beat] {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = Mutex<HashMap<(&'static str, u8), &'static [rune::Beat]>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (site, motion.set as u8 | u8::from(motion.reduce) << 4);
+    map.entry(key).or_insert_with(|| {
+        let (d, easing) = bake(anim);
+        // Reduce Motion keeps the fade and drops the transform.
+        let from = if motion.reduce { (1.0, 0.0) } else { from };
+        Box::leak(Box::new([
+            rune::Beat::new(0.0)
+                .opacity(0.0)
+                .scale(from.0.max(0.001))
+                .rotate(from.1.to_radians()),
+            rune::Beat::new(f64::from(d)).easing(easing),
+        ]))
+    })
+}
+
+/// A rise played as keyframes: opacity 0 → 1 and y `dy` → 0 on `anim`. For elements a commit
+/// Rune makes instant mounts (typing), since a one-shot sequence plays on mount whatever the
+/// commit. Cached per site and motion set.
+pub fn rise_beats(
+    site: &'static str,
+    motion: Motion,
+    anim: Anim,
+    dy: f32,
+) -> &'static [rune::Beat] {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = Mutex<HashMap<(&'static str, u8), &'static [rune::Beat]>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (site, motion.set as u8 | u8::from(motion.reduce) << 4);
+    map.entry(key).or_insert_with(|| {
+        let (d, easing) = bake(anim);
+        let dy = if motion.reduce { 0.0 } else { dy };
+        Box::leak(Box::new([
+            rune::Beat::new(0.0).opacity(0.0).translate(0.0, dy),
+            rune::Beat::new(f64::from(d)).easing(easing),
+        ]))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +323,18 @@ mod tests {
         let open = canon.part("SUM-06", 0);
         assert!((logical_duration(open.enter.curve) - 0.13).abs() < 1e-6);
         assert!((open.enter_spring().duration - 0.13).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_cause_is_taken_once_per_window() {
+        let mut c = Cause::default();
+        assert!(!c.take(Win::Tray));
+        c.ask(Win::Tray);
+        assert!(!c.take(Win::Main));
+        assert!(c.take(Win::Tray));
+        assert!(!c.take(Win::Tray));
+        c.ask_all();
+        assert!(c.take(Win::Main) && c.take(Win::Summon) && c.take(Win::Tray));
     }
 
     #[test]

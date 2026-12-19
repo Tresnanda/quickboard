@@ -14,7 +14,7 @@ use quickboard_theme::color::{literal, overlay};
 use quickboard_theme::onboarding::{self as t, palette as p, text as tx_};
 use quickboard_theme::{radius, Icon};
 use rune::{
-    col, el, row, text, text_input, Anim, Beat, Curve, Cx, Easing, El, Sequence, Spring,
+    col, el, row, text, text_input, Anim, AnimExt, Beat, Curve, Cx, Easing, El, Sequence, Spring,
     Transition, Tx,
 };
 
@@ -43,8 +43,29 @@ fn timing(part: &PartMotion, fallback: Easing) -> (f64, Easing) {
     }
 }
 
-/// An overshooting ease for springs played as keyframes (the stamp's badge, 520/12).
-const OVERSHOOT: Easing = Easing::cubic(0.34, 1.56, 0.64, 1.0);
+/// A spring part played as keyframes: its settle time and its response baked into the easing,
+/// so a slam overshoots exactly as the spring would (ONB-21, ONB-32, ONB-39).
+fn baked(part: &PartMotion) -> (f64, Easing) {
+    let (d, e) = crate::motion::bake(part.enter);
+    (f64::from(d), e)
+}
+
+/// Beats sampled from `pose(u)` → (x, y, opacity, scale) over `duration`, linear between
+/// samples, denser early: for keyframes whose channels keep their own times (ONB-20's dots).
+fn sampled(duration: f64, pose: impl Fn(f32) -> (f32, f32, f32, f32)) -> Vec<Beat> {
+    const N: usize = 16;
+    (0..=N)
+        .map(|k| {
+            let u = (k as f32 / N as f32).powf(1.5);
+            let (x, y, o, sc) = pose(u);
+            Beat::new(f64::from(u) * duration)
+                .translate(x, y)
+                .opacity(o)
+                .scale(sc)
+                .easing(Easing::Linear)
+        })
+        .collect()
+}
 
 type SeqCache = Mutex<HashMap<(String, u8), &'static [Beat]>>;
 
@@ -104,15 +125,13 @@ fn ambient(s: &AppState, feel: Fx, size: (f32, f32)) -> Vec<El> {
     if feel.reduced {
         return Vec::new();
     }
+    // The pointer moves a Live value (no view rebuild per move); the spring is ONB-03's 48/18.
+    let parallax = feel.motion.part("ONB-03", 0).enter;
     let mut field = el()
         .key("orbs")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .inert()
-        .offset(
-            (0.5 - s.onboarding.pointer.0 / size.0.max(1.0)) * t::PARALLAX,
-            (0.5 - s.onboarding.pointer.1 / size.1.max(1.0)) * t::PARALLAX,
-        )
-        .offset_motion(feel.motion.part("ONB-03", 0).enter);
+        .live_offset(s.onboarding.parallax.smooth_with(parallax));
     for (i, orb) in t::ORBS.iter().enumerate() {
         let beats = seq(&format!("orb-{i}"), feel.motion, || {
             let d = orb.seconds;
@@ -234,7 +253,27 @@ pub fn corner_button(key: &str, label: &str, feel: Fx, press: Handler) -> El {
     b.on_press(move |s: &mut AppState, tx: &mut Tx| press(s, tx))
 }
 
-/// The ink pill (ONB-12): hover lifts it 2 pt and nudges the arrow 3 pt; press 0.96.
+/// The OnboardCard sheen's resting centre (ONB-16: 50 % across, 28 % down).
+pub const SHEEN_REST: [f32; 2] = [t::CARD_W * 0.5, CARD_H * 0.28];
+/// The OnboardCard's height: padding, the 36 pt tile, the border.
+const CARD_H: f32 = t::CARD_PAD * 2.0 + t::CARD_TILE + 2.0;
+
+/// The pill's width, for its shine (the bar is a third of it): padding, the arrow, the label at
+/// about 7.6 pt a character. The bar starts and ends outside the clip, so the estimate only
+/// shifts when it crosses.
+fn primary_width(label: &str, arrow: bool) -> f32 {
+    let text = label.chars().count() as f32 * 7.6;
+    t::PRIMARY_PAD_X * 2.0
+        + text
+        + if arrow {
+            t::PRIMARY_GAP + t::ARROW.0
+        } else {
+            0.0
+        }
+}
+
+/// The ink pill (ONB-12): hover lifts it 2 pt, nudges the arrow 3 pt and sweeps a shine bar
+/// across it (and back on leave, as v0.2.5's variants do); press 0.96.
 pub fn primary_button(
     s: &AppState,
     key: &str,
@@ -244,8 +283,26 @@ pub fn primary_button(
     press: Handler,
 ) -> El {
     let settle = feel.motion.part("ONB-12", 0);
+    let sheen = feel.motion.part("ONB-12", 1);
     let hovered = s.onboarding.hover.as_deref() == Some(key);
     let (ws, wstroke) = t::ARROW;
+    // `absolute inset-y-0 -left-1/3 w-1/3 skew-x-12 bg-white/25 blur-md`, x −160 % ↔ 560 %.
+    let bar_w = primary_width(label, arrow) / 3.0;
+    let shine = el()
+        .key("shine")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .clip_rounded(radius::FULL)
+        .inert()
+        .a11y_hidden()
+        .child(
+            el().pin(Some(-bar_w), Some(0.0), None, Some(0.0))
+                .w(bar_w)
+                .skew_xy(deg(12.0), 0.0)
+                .fill(color(quickboard_theme::Rgba::white(0.25)))
+                .blur(12.0)
+                .offset(if hovered { 5.6 * bar_w } else { -1.6 * bar_w }, 0.0)
+                .offset_motion(sheen.enter),
+        );
     let mut b = row()
         .key(key.to_owned())
         .role("button")
@@ -261,6 +318,7 @@ pub fn primary_button(
         // submits); Space presses whichever button has focus.
         .default_button()
         .press_on_return()
+        .child(shine)
         .child(
             text(label.to_owned())
                 .font(font(tx_::PRIMARY))
@@ -295,9 +353,11 @@ pub fn primary_button(
 
 /// Everything onboarding draws over the main window, while it runs.
 pub fn overlay(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
-    if !s.onboarding_visible() {
+    if !s.onboarding_drawn() {
         return None;
     }
+    // Skip or "Open quickboard": the overlay blurs 10 pt, grows to 1.05 and fades (ONB-01).
+    let leaving = !s.onboarding_visible();
     let feel = Fx::new(s, cx);
     let size = cx.window_size();
     let o = &s.onboarding;
@@ -307,17 +367,31 @@ pub fn overlay(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
         .role("dialog")
         .label("Welcome to quickboard")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal_trap()
         .raise()
-        .transition(Transition::asymmetric(
-            Transition::opacity(),
-            Transition::opacity()
-                .combined(Transition::scale(1.05))
-                .combined(Transition::blur(10.0)),
-        ))
+        .transition(Transition::opacity())
         .transition_motion(enter.enter, enter.exit)
-        .on_pointer_move(|s: &mut AppState, ptr| s.onboarding.pointer = (ptr.x, ptr.y))
+        // The exit as properties, not a presence transition: Rune caps a leaving element's blur
+        // at 4 pt and its scale at 1.1.
+        .opacity(if leaving { 0.0 } else { 1.0 })
+        .opacity_motion(enter.exit)
+        .scale(if leaving { 1.05 } else { 1.0 })
+        .scale_motion(enter.exit)
+        .blur(if leaving { 10.0 } else { 0.0 })
+        .blur_motion(enter.exit)
+        .on_pointer_move_local(|s: &mut AppState, p, tx: &mut Tx| {
+            let w = p.w.max(1.0);
+            let h = p.h.max(1.0);
+            s.onboarding
+                .parallax
+                .set([(0.5 - p.x / w) * t::PARALLAX, (0.5 - p.y / h) * t::PARALLAX]);
+            tx.live_only();
+        })
         .clip_rounded(0.0);
+    root = if leaving {
+        root.inert()
+    } else {
+        root.modal_trap()
+    };
     root = root.children(backdrop(feel, true));
     root = root.children(ambient(s, feel, size));
     let column = col()
@@ -343,13 +417,15 @@ pub fn overlay(s: &AppState, cx: &mut Cx<AppState>) -> Option<El> {
                 "onb-skip",
                 "Skip",
                 feel,
-                handler(|s, _| s.onboarding_finish()),
+                handler(|s, tx| s.onboarding_finish(tx.clock())),
             )
-            .pin(None, Some(t::CORNER), Some(t::CORNER), None),
+            .pin(None, Some(t::CORNER), Some(t::CORNER), None)
+            // Mounted and removed at once (ONB-06, ONB-07), not on Rune's default fade.
+            .transition(Transition::none()),
         );
     }
     if o.beat > beat::HELLO && o.beat < beat::FINISH {
-        root = root.child(back_button(s, feel));
+        root = root.child(back_button(s, feel).transition(Transition::none()));
     }
     Some(root)
 }
@@ -407,13 +483,24 @@ fn dots(current: usize, feel: Fx) -> El {
 }
 
 /// The current beat, remounted on every change so it zooms through (ONB-09): the old beat
-/// leaves at 1.14 while fading, then the new one comes in from 0.86.
+/// leaves growing toward 1.14 while fading, then the new one comes in from 0.86.
+///
+/// The beat and everything in it mount at their from-poses and move to rest when `entered`
+/// flips on the poll after the old beat's exit, as properties rather than presence transitions:
+/// Rune's transitions drop the blur of anything that also travels, cap blur at 4 pt and scale
+/// at 0.9–1.1, and the rising blocks and headline characters need 6 and 5 pt with travel.
 fn beat_el(s: &AppState, feel: Fx) -> El {
     let o = &s.onboarding;
     let out = feel.motion.part("ONB-09", 0);
     let incoming = feel.motion.part("ONB-09", 1);
     let wait = if o.waits { out.exit_duration() } else { 0.0 };
-    let b = Builder { s, feel, wait };
+    let entered = o.entered == o.generation;
+    let b = Builder {
+        s,
+        feel,
+        wait,
+        entered,
+    };
     let content = match o.beat {
         beat::HELLO => b.hello(),
         beat::SAVE => b.save(),
@@ -428,12 +515,17 @@ fn beat_el(s: &AppState, feel: Fx) -> El {
         .pt(t::COLUMN_PAD_TOP)
         .pb(t::COLUMN_PAD_BOTTOM)
         .items_center()
+        .opacity(if entered { 1.0 } else { 0.0 })
+        .opacity_motion(incoming.enter)
+        .scale(if entered || feel.reduced { 1.0 } else { 0.86 })
+        .scale_motion(incoming.enter)
+        // The exit stays a presence transition (the beat is gone from state); Rune caps its
+        // 1.14 at 1.1, under a fade that hides most of the difference.
         .transition(Transition::asymmetric(
-            Transition::scale(0.86).combined(Transition::opacity()),
+            Transition::identity(),
             Transition::scale(1.14).combined(Transition::opacity()),
         ))
-        .transition_motion(incoming.enter, out.exit)
-        .enter_delay(wait)
+        .transition_motion(Anim::INSTANT, out.exit)
         .children(content)
 }
 
@@ -442,20 +534,38 @@ struct Builder<'a> {
     feel: Fx,
     /// Seconds the beat waits for the old one's exit.
     wait: f32,
+    /// The beat's entrance has started: from-poses go to rest.
+    entered: bool,
 }
 
 impl Builder<'_> {
-    /// ONB-10: a block rising into place, the `i`th of its beat (0.08 + 0.07 i s).
+    /// A from-pose that rises to rest when the beat enters: opacity 0, `dy` down, `blur` pt,
+    /// moving on `curve` after `delay` seconds from the beat's mount. Under reduced motion only
+    /// the fade plays.
+    fn reveal(&self, e: El, curve: Anim, delay: f32, dy: f32, blur: f32) -> El {
+        // `entered` flips 20 ms after the mount (see `Onboarding::enter_beat`).
+        let a = curve.delay((delay - 0.02).max(0.0));
+        let at_rest = self.entered || self.feel.reduced;
+        e.opacity(if self.entered { 1.0 } else { 0.0 })
+            .opacity_motion(a)
+            .offset(0.0, if at_rest { 0.0 } else { dy })
+            .offset_motion(a)
+            .blur(if at_rest { 0.0 } else { blur })
+            .blur_motion(a)
+    }
+
+    /// ONB-10: a block rising into place, the `i`th of its beat (0.08 + 0.07 i s): opacity,
+    /// y 18 → 0 and blur 6 → 0 on 0.52 s ease-out. Wrapped, so the block keeps its own offset
+    /// (the pill's hover lift).
     fn rise(&self, e: El, i: u32) -> El {
         let part = self.feel.motion.part("ONB-10", 0);
-        let delay = self.wait + 0.08 + 0.07 * i as f32;
-        e.transition(
-            Transition::offset(0.0, 18.0)
-                .combined(Transition::opacity())
-                .combined(Transition::blur(6.0)),
-        )
-        .transition_motion(part.enter, Anim::INSTANT)
-        .enter_delay(delay)
+        let wrap = col()
+            .key(format!("rise-{i}"))
+            .w_full()
+            .items_center()
+            .transition(Transition::none())
+            .child(e);
+        self.reveal(wrap, part.enter, 0.08 + 0.07 * i as f32, 18.0, 6.0)
     }
 
     /// ONB-11: a headline whose characters rise one after another from `base` s.
@@ -474,20 +584,14 @@ impl Builder<'_> {
             .justify_center();
         for (i, ch) in words.chars().enumerate() {
             let glyph = if ch == ' ' { '\u{a0}' } else { ch };
-            r = r.child(
-                text(glyph.to_string())
-                    .key(format!("c{i}"))
-                    .font(font(style))
-                    .color(color(literal::PANEL_INK))
-                    .a11y_hidden()
-                    .transition(
-                        Transition::offset(0.0, 18.0)
-                            .combined(Transition::opacity())
-                            .combined(Transition::blur(5.0)),
-                    )
-                    .transition_motion(part.enter, Anim::INSTANT)
-                    .enter_delay(self.wait + base + 0.028 * i as f32),
-            );
+            // Each character: y 18 → 0, opacity, blur 5 → 0 on 0.5 s ease-out, 28 ms apart.
+            let c = text(glyph.to_string())
+                .key(format!("c{i}"))
+                .font(font(style))
+                .color(color(literal::PANEL_INK))
+                .a11y_hidden()
+                .transition(Transition::none());
+            r = r.child(self.reveal(c, part.enter, base + 0.028 * i as f32, 18.0, 5.0));
         }
         r
     }
@@ -511,6 +615,51 @@ impl Builder<'_> {
         e
     }
 
+    /// The OnboardCard with its tilt and sheen (ONB-16): the pointer tips it up to ±9° toward
+    /// itself on the 200/16 spring and moves a violet sheen 1:1, through Live values (no view
+    /// rebuild per move). Leaving springs it flat; the sheen stays. Off under reduced motion.
+    fn card(&self, name: &str, value: &str) -> El {
+        let tilt = &self.s.onboarding.tilt;
+        let spring = self.feel.motion.part("ONB-16", 0).enter;
+        let sh = color(p::SHEEN);
+        let sheen = el()
+            .key("sheen")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .clip_rounded(t::CARD_RADIUS)
+            .inert()
+            .a11y_hidden()
+            .child(
+                el().absolute(-SHEEN_R, -SHEEN_R)
+                    .size(2.0 * SHEEN_R, 2.0 * SHEEN_R)
+                    .radial_gradient([0.5, 0.5], SHEEN_R, [(0.0, sh), (0.62, sh.alpha(0.0))])
+                    .live_offset(&tilt.sheen),
+            );
+        let card = onboard_card_with(name, value, Some(sheen))
+            .perspective(800.0)
+            .live_rotate_x(tilt.rx.smooth_with(spring))
+            .live_rotate_y(tilt.ry.smooth_with(spring));
+        if self.feel.reduced {
+            return card;
+        }
+        card.on_pointer_move_local(|s: &mut AppState, p, tx: &mut Tx| {
+            let px = (p.x / p.w.max(1.0)).clamp(0.0, 1.0);
+            let py = (p.y / p.h.max(1.0)).clamp(0.0, 1.0);
+            let max = deg(t::CARD_TILT_DEG);
+            let tilt = &s.onboarding.tilt;
+            tilt.ry.set((px - 0.5) * max);
+            tilt.rx.set((0.5 - py) * max);
+            tilt.sheen.set([px * p.w, py * p.h]);
+            tx.live_only();
+        })
+        .on_hover_change(|s: &mut AppState, on: bool, tx: &mut Tx| {
+            if !on {
+                s.onboarding.tilt.rx.set(0.0);
+                s.onboarding.tilt.ry.set(0.0);
+            }
+            tx.live_only();
+        })
+    }
+
     fn primary(&self, key: &str, label: &str, press: Handler) -> El {
         primary_button(self.s, key, label, true, self.feel, press).mt(t::PRIMARY_TOP)
     }
@@ -521,7 +670,7 @@ impl Builder<'_> {
         let flip = self.feel.motion.part("ONB-13", 0);
         let glow_part = self.feel.motion.part("ONB-13", 1);
         let float = self.feel.motion.part("ONB-13", 2);
-        let entered = self.s.onboarding.entered == self.s.onboarding.generation;
+        let entered = self.entered;
         let (gd, ge) = timing(&glow_part, quickboard_theme_emil_out());
         let glow_beats = seq("hello-glow", self.feel.motion, || {
             vec![
@@ -551,21 +700,23 @@ impl Builder<'_> {
                 .repeating()
                 .delay(f64::from(self.wait) + f64::from(float.delay)),
         );
+        // Opacity 0 → 1, scale .55 → 1 and rotateY −95° → 0 on the 190/15 flip spring, the
+        // beat's first block (0.08 s).
+        let flip_in = flip.enter.delay(0.06);
+        let rest = entered || self.feel.reduced;
         let tile = el()
             .key("hello-logo")
             .size(t::LOGO, t::LOGO)
             .child(glow_el)
             .child(mark)
             .perspective(800.0)
-            .rotate_y(if entered { 0.0 } else { deg(-95.0) })
-            .rotate_y_motion(flip.enter_spring())
-            .transition(
-                Transition::scale(0.55)
-                    .allow_small_scale()
-                    .combined(Transition::opacity()),
-            )
-            .transition_motion(flip.enter, Anim::INSTANT)
-            .enter_delay(self.wait + 0.08);
+            .rotate_y(if rest { 0.0 } else { deg(-95.0) })
+            .rotate_y_motion(flip_in)
+            .scale(if rest { 1.0 } else { 0.55 })
+            .scale_motion(flip_in)
+            .opacity(if entered { 1.0 } else { 0.0 })
+            .opacity_motion(flip_in)
+            .transition(Transition::none());
         vec![
             tile,
             self.kinetic(
@@ -626,19 +777,35 @@ impl Builder<'_> {
             .h(t::PREVIEW_SLOT)
             .justify_center()
             .items_center();
-        if has {
+        if has || o.preview_shown {
+            // ONB-15: mounts flat on the typing commit (which lands at once), then flips up
+            // toward the viewer on the next poll: rotateX −55° → 0, y 24 → 0, scale .9 → 1,
+            // opacity, on the 280/18 spring. Clearing both fields plays the exit.
             let spring = self.feel.motion.part("ONB-15", 0);
-            let card = onboard_card(o.name.text.trim(), o.value.text.trim());
+            let shown = o.preview_shown;
+            let rest = shown || self.feel.reduced;
+            let card = self.card(o.name.text.trim(), o.value.text.trim());
             let mut preview = el()
                 .key("onb-preview")
                 .child(card)
+                .perspective(900.0)
+                .rotate_x(if rest { 0.0 } else { deg(-55.0) })
+                .rotate_x_motion(spring.enter)
+                .offset(0.0, if rest { 0.0 } else { 24.0 })
+                .offset_motion(spring.enter)
+                .scale(if rest { 1.0 } else { 0.9 })
+                .scale_motion(spring.enter)
+                .opacity(if shown { 1.0 } else { 0.0 })
+                .opacity_motion(spring.enter)
                 .transition(Transition::asymmetric(
-                    Transition::offset(0.0, 24.0)
-                        .combined(Transition::scale(0.9))
-                        .combined(Transition::opacity()),
+                    Transition::identity(),
                     Transition::scale(0.9).combined(Transition::opacity()),
                 ))
-                .transition_motion(spring.enter, spring.exit);
+                .transition_motion(Anim::INSTANT, spring.exit);
+            // ONB-17: the squash-and-stretch, frame by frame.
+            if let Some(sq) = o.squash.filter(|q| q.kind == super::Squash::Stamp) {
+                preview = preview.scale_xy(sq.sx, sq.sy);
+            }
             if o.stamping {
                 preview = preview.child(self.stamp());
             }
@@ -682,7 +849,9 @@ impl Builder<'_> {
         style: quickboard_theme::typography::TextStyle,
         bind: fn(&mut AppState) -> &mut rune::TextEdit,
     ) -> El {
-        let focused = self.s.onboarding.focus == Some(key);
+        // Focusing a field lands at once in Rune; the drawn focus follows a frame later so the
+        // 1.012 scale and the shadow ease in (ONB-14).
+        let focused = self.s.onboarding.focus_shown == Some(key);
         let settle = self.feel.motion.part("ONB-14", 0);
         let input = text_input(edit, font(style))
             .key(key)
@@ -748,15 +917,17 @@ impl Builder<'_> {
                 Beat::new(rd).opacity(0.0).scale(2.4).easing(re),
             ]
         });
+        // ONB-21: scale 1.9 → 1, opacity, rotate −18° → −7° on the 520/12 spring, baked.
         let slam_part = m.part("ONB-21", 0);
-        let (sd, _) = timing(&slam_part, OVERSHOOT);
         let slam = seq("stamp-slam", m, || {
+            let (sd, se) = baked(&slam_part);
             vec![
                 Beat::new(0.0).opacity(0.0).scale(1.9).rotate(deg(-18.0)),
-                Beat::new(sd.max(0.35))
+                Beat::new(sd)
                     .opacity(1.0)
+                    .scale(1.0)
                     .rotate(deg(-7.0))
-                    .easing(OVERSHOOT),
+                    .easing(se),
             ]
         });
         let (cs, cstroke) = t::STAMP_CHECK;
@@ -773,42 +944,37 @@ impl Builder<'_> {
                 el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .radius(t::CARD_RADIUS)
                     .fill(green)
-                    .opacity(0.0)
                     .sequence(Sequence::new(flash).delay(f64::from(flash_part.delay))),
             )
             .child(centred(
                 centre_box(t::STAMP, t::STAMP)
                     .radius(radius::FULL)
                     .border(2.0, green)
-                    .opacity(0.0)
                     .sequence(Sequence::new(ring).delay(f64::from(ring_part.delay))),
             ));
         let part = m.part("ONB-20", 0);
         let (pd, pe) = timing(&part, quickboard_theme_emil_out());
         for i in 0..t::PARTICLES {
             let a = i as f32 / t::PARTICLES as f32 * 2.0 * PI;
+            // ONB-20: x, y 0 → 50 pt out over the whole 0.55 s; opacity [0, 1, 0] and scale
+            // [1, 1, .3] at halves; every channel on the ease-out.
             let beats = seq(&format!("particle-{i}"), m, || {
-                vec![
-                    Beat::new(0.0).opacity(0.0),
-                    Beat::new(pd * 0.5)
-                        .opacity(1.0)
-                        .translate(
-                            a.cos() * t::PARTICLE_FLY * 0.6,
-                            a.sin() * t::PARTICLE_FLY * 0.6,
-                        )
-                        .easing(pe),
-                    Beat::new(pd)
-                        .opacity(0.0)
-                        .scale(0.3)
-                        .translate(a.cos() * t::PARTICLE_FLY, a.sin() * t::PARTICLE_FLY)
-                        .easing(pe),
-                ]
+                sampled(pd, |u| {
+                    let e = |x: f32| pe.eval(x.clamp(0.0, 1.0));
+                    let fly = t::PARTICLE_FLY * e(u);
+                    let (o, sc) = if u <= 0.5 {
+                        (e(u * 2.0), 1.0)
+                    } else {
+                        let k = e(u * 2.0 - 1.0);
+                        (1.0 - k, 1.0 - 0.7 * k)
+                    };
+                    (a.cos() * fly, a.sin() * fly, o, sc)
+                })
             });
             stamp = stamp.child(centred(
                 centre_box(t::PARTICLE, t::PARTICLE)
                     .radius(radius::FULL)
                     .fill(green)
-                    .opacity(0.0)
                     .sequence(Sequence::new(beats).delay(f64::from(part.delay))),
             ));
         }
@@ -819,7 +985,6 @@ impl Builder<'_> {
                 .fill(green)
                 .justify_center()
                 .items_center()
-                .opacity(0.0)
                 .child(icon(
                     Icon::Check,
                     cs,
@@ -870,16 +1035,19 @@ impl Builder<'_> {
             caps = caps.child(with_shadow(cap, t::KEYCAP_SHADOW));
         }
         if hit {
-            let squash = m.part("ONB-24", 0);
-            let (d, e) = timing(&squash, quickboard_theme_emil_out());
-            let beats = seq("key-squash", m, || {
-                vec![
-                    Beat::new(0.0),
-                    Beat::new(d * 0.4).translate(0.0, 5.0).scale(0.94).easing(e),
-                    Beat::new(d).easing(e),
-                ]
-            });
-            caps = caps.sequence(Sequence::new(beats));
+            // ONB-24: the keys press down, `scaleY [1, .76, 1]` and `y [0, 5, 0]`, frame by
+            // frame (Rune's sequences only scale uniformly).
+            if let Some(sq) = self
+                .s
+                .onboarding
+                .squash
+                .filter(|q| q.kind == super::Squash::Keys)
+            {
+                caps = caps
+                    .scale_xy(sq.sx, sq.sy)
+                    .offset(0.0, sq.y)
+                    .offset_motion(Anim::INSTANT);
+            }
         } else {
             let bob = m.part("ONB-23", 0);
             let (d, _) = timing(&bob, Easing::EASE_IN_OUT);
@@ -915,7 +1083,6 @@ impl Builder<'_> {
                     .radius(t::KEY_RING_RADIUS)
                     .border(2.0, color(literal::ONBOARDING_RING))
                     .inert()
-                    .opacity(0.0)
                     .sequence(Sequence::new(beats)),
             );
         }
@@ -926,18 +1093,23 @@ impl Builder<'_> {
     fn swap_headline(&self, key: &str, words: &str, swapped: bool) -> El {
         let out = self.feel.motion.part("ONB-25", 0);
         let incoming = self.feel.motion.part("ONB-25", 1);
-        let e = text(words.to_owned())
-            .key(format!("{key}-{swapped}"))
-            .role("heading")
+        // The travel and the fade on the outer element, the blur in place on the inner one:
+        // Rune drops the blur of a transition that travels. It peaks at Rune's 4 pt (5 in the
+        // TS).
+        let words_el = text(words.to_owned())
             .font(font(tx_::HEADLINE))
             .color(color(literal::PANEL_INK))
+            .key("words")
+            .transition(Transition::blur(5.0))
+            .transition_motion(incoming.enter, out.exit);
+        let e = el()
+            .key(format!("{key}-{swapped}"))
+            .role("heading")
+            .label(words.to_owned())
+            .child(words_el)
             .transition(Transition::asymmetric(
-                Transition::offset(0.0, 8.0)
-                    .combined(Transition::opacity())
-                    .combined(Transition::blur(5.0)),
-                Transition::offset(0.0, -6.0)
-                    .combined(Transition::opacity())
-                    .combined(Transition::blur(5.0)),
+                Transition::offset(0.0, 8.0).combined(Transition::opacity()),
+                Transition::offset(0.0, -6.0).combined(Transition::opacity()),
             ))
             .transition_motion(incoming.enter, out.exit);
         if swapped {
@@ -955,7 +1127,11 @@ impl Builder<'_> {
                 "Got it",
                 handler(|s, tx| s.onboarding_go(1, tx)),
             ))
-            .transition(Transition::scale(0.85).combined(Transition::opacity()))
+            .transition(
+                Transition::scale(0.85)
+                    .allow_small_scale()
+                    .combined(Transition::opacity()),
+            )
             .transition_motion(pop.enter, pop.exit)
             .enter_delay(pop.delay)
     }
@@ -1062,7 +1238,6 @@ impl Builder<'_> {
                 .radius(radius::FULL)
                 .fill(color(quickboard_theme::color::ELEV))
                 .blur(20.0)
-                .opacity(0.0)
                 .sequence(Sequence::new(burst)),
         ));
         for i in 0..3 {
@@ -1079,18 +1254,23 @@ impl Builder<'_> {
                 centre_box(112.0, 112.0)
                     .radius(radius::FULL)
                     .border(1.0, color(literal::ONBOARDING_RING))
-                    .opacity(0.0)
                     .sequence(Sequence::new(beats).delay(f64::from(part.delay))),
             ));
         }
-        card.child(onboard_card(&name, &value))
-            .transition(
-                Transition::scale(0.25)
-                    .allow_small_scale()
-                    .combined(Transition::opacity())
-                    .combined(Transition::blur(12.0)),
-            )
-            .transition_motion(mat.enter, mat.exit)
+        // ONB-26: opacity, scale .25 → 1 and blur 12 → 0 on the 230/17 spring, from the frame
+        // after the hotkey's commit mounted it (Rune's transitions stop at .5 and 4 pt).
+        let shown = self.s.onboarding.reacted;
+        let rest = shown || self.feel.reduced;
+        let body = el()
+            .key("onb-summoned-card")
+            .child(self.card(&name, &value))
+            .opacity(if shown { 1.0 } else { 0.0 })
+            .opacity_motion(mat.enter)
+            .scale(if rest { 1.0 } else { 0.25 })
+            .scale_motion(mat.enter)
+            .blur(if rest { 0.0 } else { 12.0 })
+            .blur_motion(mat.enter);
+        card.child(body).transition(Transition::none())
     }
 
     fn tray(&self) -> Vec<El> {
@@ -1173,23 +1353,52 @@ impl Builder<'_> {
         let ax_control = if ax {
             let slam = self.feel.motion.part("ONB-32", 2);
             let (gc, gstroke) = t::GRANTED_CHECK;
+            // ONB-32: scale 1.7 → 1, opacity, rotate −16° → 0 on 520/12 (baked), and a ring
+            // scale .8 → 2.3, opacity .9 → 0 over 0.6 s.
+            let m = self.feel.motion;
+            let beats = seq("granted-slam", m, || {
+                let (d, e) = baked(&slam);
+                vec![
+                    Beat::new(0.0).opacity(0.0).scale(1.7).rotate(deg(-16.0)),
+                    Beat::new(d).opacity(1.0).scale(1.0).rotate(0.0).easing(e),
+                ]
+            });
+            let ring_part = m.part("ONB-32", 3);
+            let ring = seq("granted-ring", m, || {
+                let (d, e) = timing(&ring_part, quickboard_theme_emil_out());
+                vec![
+                    Beat::new(0.0).opacity(0.9).scale(0.8),
+                    Beat::new(d).opacity(0.0).scale(2.3).easing(e),
+                ]
+            });
             row()
                 .key("onb-granted")
                 .role("img")
                 .label("Paste at cursor is on")
                 .size(t::GRANTED, t::GRANTED)
-                .radius(radius::FULL)
-                .fill(color(literal::SUCCESS_INK))
-                .justify_center()
-                .items_center()
-                .child(icon(
-                    Icon::Check,
-                    gc,
-                    gstroke,
-                    quickboard_theme::color::ELEV,
-                ))
-                .transition(Transition::scale(1.7).combined(Transition::opacity()))
-                .transition_motion(slam.enter, slam.exit)
+                .child(
+                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .radius(radius::FULL)
+                        .border(2.0, color(literal::SUCCESS_INK))
+                        .inert()
+                        .sequence(Sequence::new(ring)),
+                )
+                .child(
+                    row()
+                        .size(t::GRANTED, t::GRANTED)
+                        .radius(radius::FULL)
+                        .fill(color(literal::SUCCESS_INK))
+                        .justify_center()
+                        .items_center()
+                        .child(icon(
+                            Icon::Check,
+                            gc,
+                            gstroke,
+                            quickboard_theme::color::ELEV,
+                        ))
+                        .sequence(Sequence::new(beats)),
+                )
+                .transition(Transition::none())
         } else {
             let press = self.feel.motion.part("ONB-32", 1);
             let mut b = row()
@@ -1246,7 +1455,6 @@ impl Builder<'_> {
                     .radius(radius::FULL)
                     .fill(color(literal::SUCCESS_INK.with_alpha(0.35)))
                     .blur(20.0)
-                    .opacity(0.0)
                     .sequence(Sequence::new(beats)),
             ));
         }
@@ -1466,7 +1674,6 @@ impl Builder<'_> {
                 el().pin(Some(-out), Some(-out), Some(-out), Some(-out))
                     .radius(radius::FULL)
                     .border(2.0, color(literal::PANEL_INK.with_alpha(0.15)))
-                    .opacity(0.0)
                     .inert()
                     .sequence(
                         Sequence::new(ring)
@@ -1522,43 +1729,74 @@ impl Builder<'_> {
         let blur = m.part("ONB-40", 0);
         let mut card = el()
             .key("onb-loop-card")
-            .child(onboard_card(&name, &value))
+            .child(self.card(&name, &value))
             .opacity(if c.clearing { 0.7 } else { 1.0 })
             .opacity_motion(blur.enter)
             .blur(if c.clearing { 12.0 } else { 0.0 })
             .blur_motion(blur.enter);
         if c.stamped {
+            // ONB-39: the badge slams in (scale 1.7 → 1, opacity, rotate −16° → −8° on 520/12,
+            // baked: Rune's transitions stop at 1.1) with a ring (scale .8 → 2.2, opacity .9 → 0,
+            // 0.6 s); it leaves shrinking to .6.
             let slam = m.part("ONB-39", 0);
-            let (lc, lstroke) = t::LOOP_CHECK;
-            card = card.child(
-                with_shadow(
-                    row()
-                        .key(format!("onb-loop-stamp-{}", c.index))
-                        .absolute(
-                            t::CARD_W - t::LOOP_BADGE + t::LOOP_BADGE_OUT,
-                            -t::LOOP_BADGE_OUT,
-                        )
-                        .size(t::LOOP_BADGE, t::LOOP_BADGE)
-                        .radius(radius::FULL)
-                        .fill(color(literal::SUCCESS_INK))
-                        .justify_center()
-                        .items_center()
+            let ring_part = m.part("ONB-39", 1);
+            let slam_beats = seq("loop-slam", m, || {
+                let (d, e) = baked(&slam);
+                vec![
+                    Beat::new(0.0).opacity(0.0).scale(1.7).rotate(deg(-16.0)),
+                    Beat::new(d)
+                        .opacity(1.0)
+                        .scale(1.0)
                         .rotate(deg(-8.0))
-                        .child(icon(
-                            Icon::Check,
-                            lc,
-                            lstroke,
-                            quickboard_theme::color::ELEV,
-                        )),
-                    t::LOOP_BADGE_SHADOW,
-                )
-                .transition(Transition::asymmetric(
-                    Transition::scale(1.7).combined(Transition::opacity()),
-                    Transition::scale(0.6)
-                        .allow_small_scale()
-                        .combined(Transition::opacity()),
-                ))
-                .transition_motion(slam.enter, slam.exit),
+                        .easing(e),
+                ]
+            });
+            let ring = seq("loop-ring", m, || {
+                let (d, e) = timing(&ring_part, quickboard_theme_emil_out());
+                vec![
+                    Beat::new(0.0).opacity(0.9).scale(0.8),
+                    Beat::new(d).opacity(0.0).scale(2.2).easing(e),
+                ]
+            });
+            let (lc, lstroke) = t::LOOP_CHECK;
+            let badge = with_shadow(
+                row()
+                    .size(t::LOOP_BADGE, t::LOOP_BADGE)
+                    .radius(radius::FULL)
+                    .fill(color(literal::SUCCESS_INK))
+                    .justify_center()
+                    .items_center()
+                    .child(icon(
+                        Icon::Check,
+                        lc,
+                        lstroke,
+                        quickboard_theme::color::ELEV,
+                    )),
+                t::LOOP_BADGE_SHADOW,
+            )
+            .sequence(Sequence::new(slam_beats));
+            card = card.child(
+                el().key(format!("onb-loop-stamp-{}", c.index))
+                    .absolute(
+                        t::CARD_W - t::LOOP_BADGE + t::LOOP_BADGE_OUT,
+                        -t::LOOP_BADGE_OUT,
+                    )
+                    .size(t::LOOP_BADGE, t::LOOP_BADGE)
+                    .child(
+                        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .radius(radius::FULL)
+                            .border(2.0, color(literal::SUCCESS_INK))
+                            .inert()
+                            .sequence(Sequence::new(ring)),
+                    )
+                    .child(badge)
+                    .transition(Transition::asymmetric(
+                        Transition::identity(),
+                        Transition::scale(0.6)
+                            .allow_small_scale()
+                            .combined(Transition::opacity()),
+                    ))
+                    .transition_motion(Anim::INSTANT, slam.exit),
             );
         }
         card
@@ -1580,13 +1818,21 @@ fn centred(e: El) -> El {
         .child(e)
 }
 
+/// The sheen's radius (`radial-gradient(170px circle …)`).
+const SHEEN_R: f32 = 170.0;
+
 /// The card your words become (ONB-16): a 280 pt card with a note or link tile.
 pub fn onboard_card(name: &str, value: &str) -> El {
+    onboard_card_with(name, value, None)
+}
+
+/// [`onboard_card`] with a layer under its content (the sheen).
+fn onboard_card_with(name: &str, value: &str, under: Option<El>) -> El {
     let lower = value.to_ascii_lowercase();
     let is_url =
         lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.");
     let (is, istroke) = t::CARD_ICON;
-    let card = row()
+    let mut card = row()
         .key("onboard-card")
         .w(t::CARD_W)
         .padding(t::CARD_PAD)
@@ -1595,7 +1841,11 @@ pub fn onboard_card(name: &str, value: &str) -> El {
         .radius(t::CARD_RADIUS)
         .fill(color(quickboard_theme::color::ELEV))
         .border(1.0, color(t::CARD_BORDER))
-        .border_layout()
+        .border_layout();
+    if let Some(under) = under {
+        card = card.child(under);
+    }
+    let card = card
         .child(
             row()
                 .size(t::CARD_TILE, t::CARD_TILE)
