@@ -825,9 +825,16 @@ fn flash(text_: &str, id: u64, motion: Motion, enter_after: f32) -> El {
         .radius(radius::FULL)
         .fill(color(ink))
         .child(icon(Icon::Check, cs, cstroke, c::ELEV))
-        .transition(Transition::scale(0.5).allow_small_scale())
-        .transition_motion(badge_pop.enter, badge_pop.exit)
-        .enter_delay(enter_after + badge_pop.delay);
+        .transition(Transition::none())
+        .sequence(
+            rune::Sequence::new(crate::motion::pop_beats(
+                "SUM-25",
+                motion,
+                badge_pop.enter,
+                (0.0, -30.0),
+            ))
+            .delay(f64::from(enter_after + badge_pop.delay)),
+        );
     row()
         .key(format!("summon-flash-{id}"))
         .role("status")

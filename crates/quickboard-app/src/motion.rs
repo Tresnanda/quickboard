@@ -234,6 +234,35 @@ pub fn bake(anim: Anim) -> (f32, rune::Easing) {
     }
 }
 
+/// A pop played as keyframes, for badges that grow from smaller than Rune's transitions allow:
+/// opacity 0 → 1, scale `from.0` → 1 and rotate `from.1`° → 0 on `anim` (a spring's overshoot
+/// baked into the easing). Cached per site and motion set.
+pub fn pop_beats(
+    site: &'static str,
+    motion: Motion,
+    anim: Anim,
+    from: (f32, f32),
+) -> &'static [rune::Beat] {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = Mutex<HashMap<(&'static str, u8), &'static [rune::Beat]>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.entry((site, motion.set as u8)).or_insert_with(|| {
+        let (d, easing) = bake(anim);
+        Box::leak(Box::new([
+            rune::Beat::new(0.0)
+                .opacity(0.0)
+                .scale(from.0.max(0.001))
+                .rotate(from.1.to_radians()),
+            rune::Beat::new(f64::from(d)).easing(easing),
+        ]))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

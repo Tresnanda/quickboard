@@ -215,9 +215,13 @@ impl AppState {
         let identity = self.launch.identity;
         let spawned = rune::task::spawn("quickboard-login-item", move || {
             let result = crate::login::set_enabled(&identity, on);
-            handle.update(move |s, _| match result {
-                Ok(status) => s.launch_at_login = Some(status.is_enabled()),
-                Err(_) => s.launch_at_login = before,
+            handle.update(move |s, tx| {
+                // A refusal slides the switch back (SET-03), from this task.
+                tx.animated();
+                match result {
+                    Ok(status) => s.launch_at_login = Some(status.is_enabled()),
+                    Err(_) => s.launch_at_login = before,
+                }
             });
         });
         if spawned.is_err() {
@@ -300,6 +304,8 @@ impl AppState {
         } else {
             &mut self.settings_ui.export
         };
+        // Export and import finish on a task: the phase swap and the check still play (SET-06/07).
+        tx.animated();
         b.phase = Phase::Done;
         b.count = n;
         b.done_until = Some(tx.clock() + timers::BACKUP_DONE_TO_IDLE);
@@ -603,6 +609,10 @@ impl AppState {
     /// Every M6 timer (Settings, onboarding, recovery screen), from the app's poll.
     pub fn m6_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let settings = self.settings_poll(now, tx);
+        if settings {
+            // Backup Done → Idle and the row tint run out on this poll's clock (SET-06).
+            tx.animated();
+        }
         let onboarding = self.onboarding_poll(now, tx);
         let recovery = self.recovery_poll(now, tx);
         settings || onboarding || recovery
